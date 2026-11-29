@@ -62,6 +62,7 @@ export interface IGraphRepository {
     id: string,
     status: LearnedRuleStatus,
     scopeGlob?: string,
+    patch?: { title?: string; ruleText?: string },
   ): Promise<LearnedRule | null>;
 
   getSyncState(repoId: string): Promise<SyncState | null>;

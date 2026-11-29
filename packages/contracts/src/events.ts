@@ -56,6 +56,8 @@ export const ReviewLearnedRuleRequestSchema = z.object({
     message: 'Status must be approved or rejected',
   }),
   scopeGlob: z.string().min(1).optional(),
+  title: z.string().min(1).optional(),
+  ruleText: z.string().min(1).optional(),
 });
 export type ReviewLearnedRuleRequest = z.infer<typeof ReviewLearnedRuleRequestSchema>;
 

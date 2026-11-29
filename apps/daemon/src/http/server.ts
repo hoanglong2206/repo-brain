@@ -346,6 +346,10 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
         req.params.ruleId,
         parsed.data.status,
         parsed.data.scopeGlob,
+        {
+          title: parsed.data.title,
+          ruleText: parsed.data.ruleText,
+        },
       );
       if (!updated) return reply.status(404).send({ error: 'Rule not found' });
 
@@ -371,6 +375,20 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
       });
 
       return { rule: updated };
+    },
+  );
+
+  app.get<{ Params: { id: string }; Querystring: { filePath?: string } }>(
+    '/projects/:id/symbols',
+    async (req, reply) => {
+      const project = registry.getProjectById(req.params.id);
+      if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+      const targetFile = req.query.filePath?.trim();
+      const symbols = targetFile
+        ? await project.repository.getSymbolsByFiles([targetFile])
+        : (await project.repository.getAllSymbols()).slice(0, 200);
+      return { symbols };
     },
   );
 
@@ -410,8 +428,7 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
   app.all('/mcp', async (req, reply) => {
     const projectRootHeader = req.headers['x-repo-brain-project'];
     const queryRoot = (req.query as { projectRoot?: string } | undefined)?.projectRoot;
-    const projectRoot =
-      typeof projectRootHeader === 'string' ? projectRootHeader : queryRoot;
+    const projectRoot = typeof projectRootHeader === 'string' ? projectRootHeader : queryRoot;
 
     const mcpServer = createRepoBrainMcpServer(registry, projectRoot);
     const transport = new StreamableHTTPServerTransport({

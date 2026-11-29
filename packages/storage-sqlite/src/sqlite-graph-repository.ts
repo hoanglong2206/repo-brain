@@ -89,7 +89,9 @@ export class SqliteGraphRepository implements IGraphRepository {
       if (symbolIds.length > 0) {
         this.conn.db
           .delete(edgesTable)
-          .where(or(inArray(edgesTable.sourceId, symbolIds), inArray(edgesTable.targetId, symbolIds)))
+          .where(
+            or(inArray(edgesTable.sourceId, symbolIds), inArray(edgesTable.targetId, symbolIds)),
+          )
           .run();
       }
 
@@ -121,11 +123,7 @@ export class SqliteGraphRepository implements IGraphRepository {
 
   async markFilesLegacy(paths: string[], isLegacy: boolean): Promise<void> {
     if (paths.length === 0) return;
-    this.conn.db
-      .update(filesTable)
-      .set({ isLegacy })
-      .where(inArray(filesTable.path, paths))
-      .run();
+    this.conn.db.update(filesTable).set({ isLegacy }).where(inArray(filesTable.path, paths)).run();
   }
 
   async replaceFileSymbols(filePath: string, symbols: SymbolNode[]): Promise<void> {
@@ -623,11 +621,7 @@ export class SqliteGraphRepository implements IGraphRepository {
       .get();
     if (!existing) return null;
 
-    this.conn.db
-      .update(conflictsTable)
-      .set({ resolution })
-      .where(eq(conflictsTable.id, id))
-      .run();
+    this.conn.db.update(conflictsTable).set({ resolution }).where(eq(conflictsTable.id, id)).run();
 
     return {
       id: existing.id,
@@ -694,6 +688,7 @@ export class SqliteGraphRepository implements IGraphRepository {
     id: string,
     status: LearnedRuleStatus,
     scopeGlob?: string,
+    patch?: { title?: string; ruleText?: string },
   ): Promise<LearnedRule | null> {
     const existing = this.conn.db
       .select()
@@ -703,16 +698,18 @@ export class SqliteGraphRepository implements IGraphRepository {
     if (!existing) return null;
 
     const nextScope = scopeGlob ?? existing.scopeGlob;
+    const nextTitle = patch?.title?.trim() || existing.title;
+    const nextRuleText = patch?.ruleText?.trim() || existing.ruleText;
     this.conn.db
       .update(learnedRulesTable)
-      .set({ status, scopeGlob: nextScope })
+      .set({ status, scopeGlob: nextScope, title: nextTitle, ruleText: nextRuleText })
       .where(eq(learnedRulesTable.id, id))
       .run();
 
     return {
       id: existing.id,
-      title: existing.title,
-      ruleText: existing.ruleText,
+      title: nextTitle,
+      ruleText: nextRuleText,
       scopeGlob: nextScope,
       status,
       sourcePr: existing.sourcePr,

@@ -124,6 +124,37 @@ public class OrderController {
       expect(impactBody.symbols.map((s) => s.name)).toContain('createOrder');
       expect(impactBody.files).toContain('src/orders/order-controller.ts');
 
+      const symbolsRes = await app.inject({
+        method: 'GET',
+        url: `/projects/${projectId}/symbols?filePath=src/orders/order-service.ts`,
+      });
+      expect(symbolsRes.statusCode).toBe(200);
+      expect(
+        (symbolsRes.json() as { symbols: Array<{ name: string }> }).symbols.map((s) => s.name),
+      ).toContain('createOrder');
+
+      const flowsBeforeRes = await app.inject({
+        method: 'GET',
+        url: `/projects/${projectId}/flows`,
+      });
+      expect(flowsBeforeRes.statusCode).toBe(200);
+      const firstFlowId = (flowsBeforeRes.json() as { flows: Array<{ id: string }> }).flows[0]?.id;
+      expect(firstFlowId).toBeTruthy();
+
+      const updateFlowRes = await app.inject({
+        method: 'PATCH',
+        url: `/projects/${projectId}/flows/${firstFlowId}`,
+        payload: {
+          name: 'Order Creation Flow (Verified)',
+          summary: 'Verified route -> service execution path',
+          pathNodes: ['src/orders/order-controller.ts', 'src/orders/order-service.ts'],
+          verified: true,
+        },
+      });
+      expect(updateFlowRes.statusCode).toBe(200);
+      expect(updateFlowRes.json().flow.name).toBe('Order Creation Flow (Verified)');
+      expect(updateFlowRes.json().flow.verified).toBe(true);
+
       const proposeRes = await app.inject({
         method: 'POST',
         url: `/projects/${projectId}/learned-rules`,
@@ -139,9 +170,16 @@ public class OrderController {
       const approveRes = await app.inject({
         method: 'PATCH',
         url: `/projects/${projectId}/learned-rules/${proposedId}`,
-        payload: { status: 'approved' },
+        payload: {
+          status: 'approved',
+          title: 'Enforce Zod Validation for Orders',
+          ruleText: 'Always validate incoming order payloads with Zod schemas.',
+          scopeGlob: 'src/orders/**/*.ts',
+        },
       });
       expect(approveRes.statusCode).toBe(200);
+      expect(approveRes.json().rule.title).toBe('Enforce Zod Validation for Orders');
+      expect(approveRes.json().rule.scopeGlob).toBe('src/orders/**/*.ts');
 
       const compileRes = await app.inject({
         method: 'POST',
@@ -154,7 +192,9 @@ public class OrderController {
         join(repoRoot, '.repo-brain', 'shared', 'LEARNED_RULES.md'),
         'utf8',
       );
-      expect(learnedMd).toContain('Always validate order payloads using Zod.');
+      expect(learnedMd).toContain('Enforce Zod Validation for Orders');
+      expect(learnedMd).toContain('Always validate incoming order payloads with Zod schemas.');
+      expect(learnedMd).toContain('src/orders/**/*.ts');
 
       // Integration status & hooks installation & Context Pack preview endpoints
       const hooksRes = await app.inject({
