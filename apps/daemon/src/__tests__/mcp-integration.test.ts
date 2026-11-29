@@ -1,0 +1,217 @@
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  GetGoldenExemplarsOutputSchema,
+  GetProjectPlaybookOutputSchema,
+  GetVerificationProfileOutputSchema,
+  ProposeLearnedRuleOutputSchema,
+  QueryImpactSubgraphOutputSchema,
+} from '@repo-brain/contracts';
+import { createDaemonServer } from '../http/server.js';
+import { ProjectRegistry } from '../project-registry.js';
+
+function extractJsonToolText(result: {
+  content?: Array<{ type: string; text?: string }>;
+}): unknown {
+  const firstText = result.content?.find((item) => item.type === 'text')?.text;
+  if (!firstText) {
+    throw new Error('MCP tool response did not contain a text content block.');
+  }
+  return JSON.parse(firstText);
+}
+
+describe('MCP Server Integration (Streamable HTTP Client)', () => {
+  const tempDirs: string[] = [];
+  const registries: ProjectRegistry[] = [];
+
+  afterEach(async () => {
+    for (const reg of registries) {
+      reg.closeAll();
+    }
+    registries.length = 0;
+
+    for (const dir of tempDirs) {
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+    tempDirs.length = 0;
+  });
+
+  it('connects a real MCP Client and executes all 5 tools against compiled project intelligence', async () => {
+    const repoRoot = await mkdtemp(join(tmpdir(), 'repo-brain-mcp-repo-'));
+    const registryHome = await mkdtemp(join(tmpdir(), 'repo-brain-mcp-home-'));
+    tempDirs.push(repoRoot, registryHome);
+
+    await mkdir(join(repoRoot, 'src', 'payments'), { recursive: true });
+    await mkdir(join(repoRoot, 'prisma'), { recursive: true });
+
+    await writeFile(
+      join(repoRoot, 'package.json'),
+      JSON.stringify({
+        name: 'mcp-sample-app',
+        scripts: {
+          lint: 'eslint src',
+          typecheck: 'tsc --noEmit',
+          test: 'vitest run',
+          build: 'tsc',
+        },
+      }),
+      'utf8',
+    );
+
+    await writeFile(
+      join(repoRoot, 'src', 'payments', 'payment-controller.ts'),
+      `import { chargeCustomer } from './payment-service.js';
+export function registerPaymentRoutes(app: { post: (p: string, fn: unknown) => void }) {
+  app.post('/payments', chargeCustomer);
+}
+`,
+      'utf8',
+    );
+
+    await writeFile(
+      join(repoRoot, 'src', 'payments', 'payment-service.ts'),
+      `export async function chargeCustomer(accountId: string, amount: number): Promise<{ ok: boolean }> {
+  return { ok: Boolean(accountId && amount > 0) };
+}
+`,
+      'utf8',
+    );
+
+    await writeFile(
+      join(repoRoot, 'prisma', 'schema.prisma'),
+      `model Payment {
+  id String @id
+  accountId String
+}
+`,
+      'utf8',
+    );
+
+    const registry = new ProjectRegistry('deterministic-only', {
+      registryPath: join(registryHome, 'registry.json'),
+    });
+    registries.push(registry);
+
+    const { app } = await createDaemonServer(registry);
+    const listenAddress = await app.listen({ host: '127.0.0.1', port: 0 });
+    const mcpUrl = new URL(`${listenAddress}/mcp`);
+
+    const client = new Client({
+      name: 'repo-brain-test-client',
+      version: '1.0.0',
+    });
+    const transport = new StreamableHTTPClientTransport(mcpUrl, {
+      requestInit: {
+        headers: {
+          'x-repo-brain-project': repoRoot,
+        },
+      },
+    });
+
+    try {
+      // Seed and compile target repository before MCP client calls
+      const scanRes = await app.inject({
+        method: 'POST',
+        url: '/projects/scan',
+        payload: { projectRoot: repoRoot, llmMode: 'deterministic-only' },
+      });
+      expect(scanRes.statusCode).toBe(200);
+      const projectId = (scanRes.json() as { project: { id: string } }).project.id;
+
+      const compileRes = await app.inject({
+        method: 'POST',
+        url: `/projects/${projectId}/compile`,
+        payload: {},
+      });
+      expect(compileRes.statusCode).toBe(200);
+
+      await client.connect(transport);
+
+      // 1. Verify all 5 MCP tools are registered
+      const listed = await client.listTools();
+      expect(listed.tools.map((t) => t.name).sort()).toEqual([
+        'get_golden_exemplars',
+        'get_project_playbook',
+        'get_verification_profile',
+        'propose_learned_rule',
+        'query_impact_subgraph',
+      ]);
+
+      // 2. get_project_playbook
+      const playbookRaw = await client.callTool({
+        name: 'get_project_playbook',
+        arguments: {},
+      });
+      const playbook = GetProjectPlaybookOutputSchema.parse(
+        extractJsonToolText(playbookRaw as { content?: Array<{ type: string; text?: string }> }),
+      );
+      expect(playbook.playbookMarkdown).toContain('Architecture Playbook');
+      expect(playbook.playbookMarkdown).toContain('POST /payments');
+
+      // 3. query_impact_subgraph
+      const impactRaw = await client.callTool({
+        name: 'query_impact_subgraph',
+        arguments: {
+          query: 'chargeCustomer',
+          depth: 2,
+          maxTokens: 6000,
+        },
+      });
+      const impact = QueryImpactSubgraphOutputSchema.parse(
+        extractJsonToolText(impactRaw as { content?: Array<{ type: string; text?: string }> }),
+      );
+      expect(impact.symbols.map((s) => s.name)).toContain('chargeCustomer');
+      expect(impact.files).toContain('src/payments/payment-controller.ts');
+      expect(impact.estimatedTokens).toBeLessThanOrEqual(6000);
+
+      // 4. get_golden_exemplars
+      const exemplarRaw = await client.callTool({
+        name: 'get_golden_exemplars',
+        arguments: { category: 'domain-service' },
+      });
+      const exemplars = GetGoldenExemplarsOutputSchema.parse(
+        extractJsonToolText(exemplarRaw as { content?: Array<{ type: string; text?: string }> }),
+      );
+      expect(exemplars.exemplars.length).toBeGreaterThanOrEqual(1);
+
+      // 5. get_verification_profile
+      const verifyRaw = await client.callTool({
+        name: 'get_verification_profile',
+        arguments: { affectedPaths: ['src/payments/payment-service.ts'] },
+      });
+      const verifyProfile = GetVerificationProfileOutputSchema.parse(
+        extractJsonToolText(verifyRaw as { content?: Array<{ type: string; text?: string }> }),
+      );
+      expect(verifyProfile.matchedProfiles.length).toBeGreaterThanOrEqual(1);
+
+      // 6. propose_learned_rule (Closed-Loop Learning)
+      const proposeRaw = await client.callTool({
+        name: 'propose_learned_rule',
+        arguments: {
+          prContext: 'PR #42',
+          reviewComment: 'Always pass idempotencyKey when invoking chargeCustomer.',
+          suggestedScope: 'src/payments/**',
+        },
+      });
+      const proposed = ProposeLearnedRuleOutputSchema.parse(
+        extractJsonToolText(proposeRaw as { content?: Array<{ type: string; text?: string }> }),
+      );
+      expect(proposed.queuedForReview).toBe(true);
+      expect(proposed.rule.status).toBe('pending');
+      expect(proposed.rule.sourcePr).toBe('PR #42');
+
+      const storedPending = await registry
+        .getProjectById(projectId)!
+        .repository.getLearnedRules('pending');
+      expect(storedPending.map((r) => r.id)).toContain(proposed.rule.id);
+    } finally {
+      await transport.close().catch(() => undefined);
+      await client.close().catch(() => undefined);
+      await app.close();
+    }
+  });
+});
