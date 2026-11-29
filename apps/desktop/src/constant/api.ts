@@ -11,12 +11,15 @@ export const API_ENDPOINTS = {
   projectLegacyIgnore: (projectId: string) => `/projects/${projectId}/legacy-ignore`,
   projectCompile: (projectId: string) => `/projects/${projectId}/compile`,
   projectFlows: (projectId: string) => `/projects/${projectId}/flows`,
-  projectFlowById: (projectId: string, flowId: string) =>
-    `/projects/${projectId}/flows/${flowId}`,
+  projectFlowById: (projectId: string, flowId: string) => `/projects/${projectId}/flows/${flowId}`,
   projectSimulateImpact: (projectId: string) => `/projects/${projectId}/simulate-impact`,
   projectLearnedRules: (projectId: string) => `/projects/${projectId}/learned-rules`,
   projectLearnedRuleById: (projectId: string, ruleId: string) =>
     `/projects/${projectId}/learned-rules/${ruleId}`,
+  projectSymbols: (projectId: string) => `/projects/${projectId}/symbols`,
+  projectIntegrationStatus: (projectId: string) => `/projects/${projectId}/integration-status`,
+  projectInstallHooks: (projectId: string) => `/projects/${projectId}/install-hooks`,
+  projectContextPack: (projectId: string) => `/projects/${projectId}/context-pack`,
 } as const;
 
 export const POLLING_INTERVALS = {
