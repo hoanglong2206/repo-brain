@@ -233,15 +233,12 @@ export class SqliteGraphRepository implements IGraphRepository {
         .all();
 
       const symbolIds = fileSymbols.map((s) => s.id);
-      const sourcePrefix = `${sourceFilePath}::`;
-      const allEdges = this.conn.db.select().from(edgesTable).all();
-      for (const edge of allEdges) {
-        if (symbolIds.includes(edge.sourceId) || edge.sourceId.startsWith(sourcePrefix)) {
-          this.conn.raw
-            .prepare('DELETE FROM edges WHERE source_id = ? AND target_id = ? AND edge_type = ?')
-            .run(edge.sourceId, edge.targetId, edge.edgeType);
-        }
+      if (symbolIds.length > 0) {
+        this.conn.db.delete(edgesTable).where(inArray(edgesTable.sourceId, symbolIds)).run();
       }
+
+      const sourcePrefix = `${sourceFilePath.replace(/\\/g, '/')}::%`;
+      this.conn.raw.prepare('DELETE FROM edges WHERE source_id LIKE ?').run(sourcePrefix);
 
       this.insertEdgesInternal(edges);
     });
@@ -312,17 +309,22 @@ export class SqliteGraphRepository implements IGraphRepository {
     }
 
     const visitedNodes = new Set<string>();
+    const visitedModuleFiles = new Set<string>();
     const excludedLegacyFiles = new Set<string>();
     const collectedSymbols = new Map<string, SymbolNode>();
     const collectedEdgeKeys = new Set<string>();
     const collectedEdges: CodeEdge[] = [];
 
+    const extractModuleFile = (nodeId: string): string | null =>
+      nodeId.endsWith('::__module__') ? nodeId.slice(0, -'::__module__'.length) : null;
+
     const queue: Array<{ nodeId: string; dist: number }> = [];
 
     for (const seedId of seedSymbolIds) {
       const sym = symbolMap.get(seedId);
-      if (sym && excludeLegacy && legacyPaths.has(sym.filePath)) {
-        excludedLegacyFiles.add(sym.filePath);
+      const moduleFile = sym?.filePath ?? extractModuleFile(seedId);
+      if (moduleFile && excludeLegacy && legacyPaths.has(moduleFile)) {
+        excludedLegacyFiles.add(moduleFile);
         continue;
       }
       if (!visitedNodes.has(seedId)) {
@@ -330,6 +332,8 @@ export class SqliteGraphRepository implements IGraphRepository {
         queue.push({ nodeId: seedId, dist: 0 });
         if (sym) {
           collectedSymbols.set(sym.id, sym);
+        } else if (moduleFile) {
+          visitedModuleFiles.add(moduleFile);
         }
       }
     }
@@ -343,9 +347,10 @@ export class SqliteGraphRepository implements IGraphRepository {
       for (const edge of incidentEdges) {
         const neighborId = edge.sourceId === current.nodeId ? edge.targetId : edge.sourceId;
         const neighborSym = symbolMap.get(neighborId);
+        const neighborFile = neighborSym?.filePath ?? extractModuleFile(neighborId);
 
-        if (neighborSym && excludeLegacy && legacyPaths.has(neighborSym.filePath)) {
-          excludedLegacyFiles.add(neighborSym.filePath);
+        if (neighborFile && excludeLegacy && legacyPaths.has(neighborFile)) {
+          excludedLegacyFiles.add(neighborFile);
           continue;
         }
 
@@ -359,6 +364,8 @@ export class SqliteGraphRepository implements IGraphRepository {
           visitedNodes.add(neighborId);
           if (neighborSym) {
             collectedSymbols.set(neighborSym.id, neighborSym);
+          } else if (neighborFile) {
+            visitedModuleFiles.add(neighborFile);
           }
           queue.push({ nodeId: neighborId, dist: current.dist + 1 });
         }
@@ -366,7 +373,7 @@ export class SqliteGraphRepository implements IGraphRepository {
     }
 
     const visitedFiles = Array.from(
-      new Set([...collectedSymbols.values()].map((s) => s.filePath)),
+      new Set([...[...collectedSymbols.values()].map((s) => s.filePath), ...visitedModuleFiles]),
     );
 
     return {

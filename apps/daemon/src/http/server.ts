@@ -4,8 +4,11 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import Fastify, { type FastifyInstance } from 'fastify';
 import {
   CompileContextPackRequestSchema,
+  ContextPackPreviewDtoSchema,
   HealthResponseDtoSchema,
   IncrementalSyncRequestSchema,
+  InstallHooksResponseDtoSchema,
+  IntegrationStatusDtoSchema,
   ProposeLearnedRuleInputSchema,
   ProjectSummaryDtoSchema,
   QueryImpactSubgraphInputSchema,
@@ -15,6 +18,11 @@ import {
   UpdateFlowRequestSchema,
 } from '@repo-brain/contracts';
 import { z } from 'zod';
+import {
+  getProjectIntegrationStatus,
+  installProjectGitHooks,
+  readCompiledContextPack,
+} from '../git-hooks.js';
 import { createCorrelationId, logger } from '../logger.js';
 import { createRepoBrainMcpServer } from '../mcp/mcp-server.js';
 import type { ManagedProject, ProjectRegistry } from '../project-registry.js';
@@ -366,6 +374,38 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     },
   );
 
+  app.get<{ Params: { id: string } }>('/projects/:id/integration-status', async (req, reply) => {
+    const project = registry.getProjectById(req.params.id);
+    if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+    const daemonBaseUrl = resolveDaemonBaseUrl(req.headers.host);
+    const status = await getProjectIntegrationStatus(project.id, project.rootPath, daemonBaseUrl);
+    return IntegrationStatusDtoSchema.parse(status);
+  });
+
+  app.post<{ Params: { id: string } }>('/projects/:id/install-hooks', async (req, reply) => {
+    const project = registry.getProjectById(req.params.id);
+    if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+    try {
+      const daemonBaseUrl = resolveDaemonBaseUrl(req.headers.host);
+      const result = await installProjectGitHooks(project.rootPath, daemonBaseUrl);
+      return InstallHooksResponseDtoSchema.parse(result);
+    } catch (err) {
+      return reply.status(400).send({
+        error: err instanceof Error ? err.message : 'Failed to install Git hooks',
+      });
+    }
+  });
+
+  app.get<{ Params: { id: string } }>('/projects/:id/context-pack', async (req, reply) => {
+    const project = registry.getProjectById(req.params.id);
+    if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+    const preview = await readCompiledContextPack(project.rootPath, project.metadata.compiledAt);
+    return ContextPackPreviewDtoSchema.parse(preview);
+  });
+
   // Streamable HTTP MCP Endpoint
   app.all('/mcp', async (req, reply) => {
     const projectRootHeader = req.headers['x-repo-brain-project'];
@@ -405,4 +445,13 @@ async function buildProjectSummary(project: ManagedProject) {
     syncState,
     compiledAt: project.metadata.compiledAt,
   });
+}
+
+function resolveDaemonBaseUrl(hostHeader?: string): string {
+  if (hostHeader?.trim()) {
+    return `http://${hostHeader.trim()}`;
+  }
+  const host = process.env.REPO_BRAIN_DAEMON_HOST ?? '127.0.0.1';
+  const port = process.env.REPO_BRAIN_DAEMON_PORT ?? '7432';
+  return `http://${host}:${port}`;
 }

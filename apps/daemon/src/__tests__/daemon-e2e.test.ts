@@ -21,10 +21,14 @@ describe('Daemon End-to-End Pipeline', () => {
     tempDirs.length = 0;
   });
 
-  it('scans TS + Java + Prisma + SQL repo, simulates impact subgraph, approves learned rule, and compiles shared Context Pack', async () => {
+  it('scans TS + Java + Prisma + SQL repo with cross-file edges, persists registry, installs hooks, and previews Context Pack', async () => {
     const repoRoot = await mkdtemp(join(tmpdir(), 'repo-brain-e2e-'));
-    tempDirs.push(repoRoot);
+    const registryHome = await mkdtemp(join(tmpdir(), 'repo-brain-home-'));
+    tempDirs.push(repoRoot, registryHome);
 
+    const registryPath = join(registryHome, 'registry.json');
+
+    await mkdir(join(repoRoot, '.git', 'hooks'), { recursive: true });
     await mkdir(join(repoRoot, 'src', 'orders'), { recursive: true });
     await mkdir(join(repoRoot, 'prisma'), { recursive: true });
     await mkdir(join(repoRoot, 'java'), { recursive: true });
@@ -81,10 +85,11 @@ public class OrderController {
       'utf8',
     );
 
-    const registry = new ProjectRegistry('deterministic-only');
+    const registry = new ProjectRegistry('deterministic-only', { registryPath });
     registries.push(registry);
     const { app } = await createDaemonServer(registry);
 
+    let projectId: string;
     try {
       const healthRes = await app.inject({ method: 'GET', url: '/health' });
       expect(healthRes.statusCode).toBe(200);
@@ -103,16 +108,21 @@ public class OrderController {
       expect(scanBody.project.symbolsCount).toBeGreaterThanOrEqual(4);
       expect(scanBody.project.flowsCount).toBeGreaterThanOrEqual(1);
 
-      const projectId = scanBody.project.id;
+      projectId = scanBody.project.id;
 
+      // Cross-file impact query starting from order-service.ts must reach order-controller.ts via linked CALLS/IMPORTS
       const impactRes = await app.inject({
         method: 'POST',
         url: `/projects/${projectId}/simulate-impact`,
         payload: { query: 'createOrder', depth: 2, maxTokens: 6000 },
       });
       expect(impactRes.statusCode).toBe(200);
-      const impactBody = impactRes.json() as { symbols: Array<{ name: string }> };
+      const impactBody = impactRes.json() as {
+        files: string[];
+        symbols: Array<{ name: string }>;
+      };
       expect(impactBody.symbols.map((s) => s.name)).toContain('createOrder');
+      expect(impactBody.files).toContain('src/orders/order-controller.ts');
 
       const proposeRes = await app.inject({
         method: 'POST',
@@ -145,8 +155,45 @@ public class OrderController {
         'utf8',
       );
       expect(learnedMd).toContain('Always validate order payloads using Zod.');
+
+      // Integration status & hooks installation & Context Pack preview endpoints
+      const hooksRes = await app.inject({
+        method: 'POST',
+        url: `/projects/${projectId}/install-hooks`,
+      });
+      expect(hooksRes.statusCode).toBe(200);
+      expect(hooksRes.json().installedHooks).toEqual([
+        'post-commit',
+        'post-merge',
+        'post-checkout',
+      ]);
+
+      const statusRes = await app.inject({
+        method: 'GET',
+        url: `/projects/${projectId}/integration-status`,
+      });
+      expect(statusRes.statusCode).toBe(200);
+      expect(statusRes.json().hooksInstalled).toEqual({
+        postCommit: true,
+        postMerge: true,
+        postCheckout: true,
+      });
+      expect(statusRes.json().compiledFilesCount).toBe(6);
+
+      const packRes = await app.inject({
+        method: 'GET',
+        url: `/projects/${projectId}/context-pack`,
+      });
+      expect(packRes.statusCode).toBe(200);
+      expect(packRes.json().files).toHaveLength(6);
     } finally {
       await app.close();
     }
+
+    // Verify ProjectRegistry persistence across Daemon restarts
+    registry.closeAll();
+    const restartedRegistry = new ProjectRegistry('deterministic-only', { registryPath });
+    registries.push(restartedRegistry);
+    expect(restartedRegistry.listProjects().map((p) => p.id)).toContain(projectId);
   });
 });

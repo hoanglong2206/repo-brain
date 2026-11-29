@@ -64,6 +64,43 @@ export const FlowsResponseDtoSchema = z.object({
 });
 export type FlowsResponseDto = z.infer<typeof FlowsResponseDtoSchema>;
 
+export const IntegrationStatusDtoSchema = z.object({
+  projectId: z.string(),
+  initialized: z.boolean(),
+  gitRepoDetected: z.boolean(),
+  hooksInstalled: z.object({
+    postCommit: z.boolean(),
+    postMerge: z.boolean(),
+    postCheckout: z.boolean(),
+  }),
+  compiledFilesCount: z.number().int().nonnegative(),
+  mcpConfig: z.object({
+    streamableHttpUrl: z.string(),
+    stdioEntryArgs: z.array(z.string()),
+  }),
+});
+export type IntegrationStatusDto = z.infer<typeof IntegrationStatusDtoSchema>;
+
+export const InstallHooksResponseDtoSchema = z.object({
+  installedHooks: z.array(z.string()),
+  hooksDir: z.string(),
+});
+export type InstallHooksResponseDto = z.infer<typeof InstallHooksResponseDtoSchema>;
+
+export const ContextPackFileDtoSchema = z.object({
+  fileName: z.string(),
+  exists: z.boolean(),
+  content: z.string(),
+});
+export type ContextPackFileDto = z.infer<typeof ContextPackFileDtoSchema>;
+
+export const ContextPackPreviewDtoSchema = z.object({
+  sharedDir: z.string(),
+  compiledAt: z.string().nullable(),
+  files: z.array(ContextPackFileDtoSchema),
+});
+export type ContextPackPreviewDto = z.infer<typeof ContextPackPreviewDtoSchema>;
+
 export const DaemonWsEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('scan:started'),

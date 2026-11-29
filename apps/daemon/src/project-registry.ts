@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createDefaultLanguageRegistry } from '@repo-brain/analyzer-ast';
 import { DbSchemaExtractor } from '@repo-brain/analyzer-db';
 import { GitIntelligenceMiner } from '@repo-brain/analyzer-git';
@@ -45,10 +46,39 @@ export interface ManagedProject {
   metadata: ProjectCachedMetadata;
 }
 
+interface PersistedRegistryEntry {
+  id: string;
+  name: string;
+  rootPath: string;
+  lastOpenedAt: string;
+}
+
+interface PersistedRegistryFile {
+  version: number;
+  projects: PersistedRegistryEntry[];
+}
+
+export interface ProjectRegistryOptions {
+  registryPath?: string | null;
+}
+
 export class ProjectRegistry {
   private readonly projects = new Map<string, ManagedProject>();
+  private readonly registryPath: string | null;
 
-  constructor(private readonly defaultLlmMode: LlmMode = 'deterministic-only') {}
+  constructor(
+    private readonly defaultLlmMode: LlmMode = 'deterministic-only',
+    options?: ProjectRegistryOptions,
+  ) {
+    if (options && 'registryPath' in options) {
+      this.registryPath = options.registryPath ?? null;
+    } else {
+      const home = process.env.REPO_BRAIN_HOME?.trim() || join(homedir(), '.repo-brain');
+      this.registryPath = join(home, 'registry.json');
+    }
+
+    this.restorePersistedProjects();
+  }
 
   getDefaultLlmMode(): LlmMode {
     return this.defaultLlmMode;
@@ -106,6 +136,7 @@ export class ProjectRegistry {
     };
 
     this.projects.set(id, managed);
+    this.persistRegistry();
     return managed;
   }
 
@@ -131,6 +162,40 @@ export class ProjectRegistry {
       proj.repository.close();
     }
     this.projects.clear();
+  }
+
+  private restorePersistedProjects(): void {
+    if (!this.registryPath || !existsSync(this.registryPath)) return;
+    try {
+      const raw = readFileSync(this.registryPath, 'utf8');
+      const parsed = JSON.parse(raw) as PersistedRegistryFile;
+      for (const entry of parsed.projects ?? []) {
+        if (entry.rootPath && existsSync(entry.rootPath)) {
+          this.getOrCreateProject(entry.rootPath);
+        }
+      }
+    } catch {
+      // Ignore corrupted registry file on startup
+    }
+  }
+
+  private persistRegistry(): void {
+    if (!this.registryPath) return;
+    try {
+      mkdirSync(dirname(this.registryPath), { recursive: true });
+      const payload: PersistedRegistryFile = {
+        version: 1,
+        projects: [...this.projects.values()].map((p) => ({
+          id: p.id,
+          name: p.name,
+          rootPath: p.rootPath,
+          lastOpenedAt: new Date().toISOString(),
+        })),
+      };
+      writeFileSync(this.registryPath, JSON.stringify(payload, null, 2), 'utf8');
+    } catch {
+      // Non-fatal if registry path is read-only
+    }
   }
 }
 

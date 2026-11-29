@@ -76,6 +76,70 @@ export class NodeWorkspaceReader implements IWorkspaceReader {
     return createHash('sha256').update(content).digest('hex');
   }
 
+  async readPathAliases(rootDir: string): Promise<Record<string, string[]>> {
+    const aliases: Record<string, string[]> = {};
+
+    const parseTsconfigPaths = async (tsconfigDir: string, fileName: string): Promise<void> => {
+      try {
+        const raw = await readFile(join(tsconfigDir, fileName), 'utf8');
+        const stripped = raw
+          .replace(/\/\*[\s\S]*?\*\//g, '')
+          .replace(/^\s*\/\/.*$/gm, '');
+        const parsed = JSON.parse(stripped) as {
+          compilerOptions?: { baseUrl?: string; paths?: Record<string, string[]> };
+        };
+        const pathsObj = parsed.compilerOptions?.paths;
+        if (!pathsObj) return;
+        const baseRel = relative(
+          rootDir,
+          join(tsconfigDir, parsed.compilerOptions?.baseUrl ?? '.'),
+        ).replace(/\\/g, '/');
+
+        for (const [aliasKey, targets] of Object.entries(pathsObj)) {
+          aliases[aliasKey] = targets.map((t) => {
+            const cleaned = t.replace(/^\.\//, '').replace(/\\/g, '/');
+            return baseRel && baseRel !== '.' ? `${baseRel}/${cleaned}` : cleaned;
+          });
+        }
+      } catch {
+        // Ignore missing or unparseable tsconfig
+      }
+    };
+
+    await parseTsconfigPaths(rootDir, 'tsconfig.json');
+    await parseTsconfigPaths(rootDir, 'tsconfig.base.json');
+
+    for (const parent of ['apps', 'packages']) {
+      try {
+        const dirs = await readdir(join(rootDir, parent), { withFileTypes: true });
+        for (const dir of dirs) {
+          if (!dir.isDirectory()) continue;
+          const wsDir = join(rootDir, parent, dir.name);
+          await parseTsconfigPaths(wsDir, 'tsconfig.json');
+          try {
+            const pkgRaw = await readFile(join(wsDir, 'package.json'), 'utf8');
+            const pkg = JSON.parse(pkgRaw) as { name?: string };
+            if (pkg.name) {
+              const relBase = `${parent}/${dir.name}`;
+              aliases[pkg.name] = [
+                `${relBase}/src/index.ts`,
+                `${relBase}/src/main.ts`,
+                `${relBase}/src/index.tsx`,
+              ];
+              aliases[`${pkg.name}/*`] = [`${relBase}/src/*`];
+            }
+          } catch {
+            // Skip packages without package.json
+          }
+        }
+      } catch {
+        // Optional workspace directory
+      }
+    }
+
+    return aliases;
+  }
+
   async detectVerificationProfiles(rootDir: string): Promise<VerificationProfileItem[]> {
     const profiles: VerificationProfileItem[] = [];
 
