@@ -1,0 +1,26 @@
+export const DEFAULT_DAEMON_URL = 'http://127.0.0.1:7432';
+export const WS_EVENTS_PATH = '/ws/events';
+
+export const API_ENDPOINTS = {
+  HEALTH: '/health',
+  PROJECTS: '/projects',
+  PROJECT_SCAN: '/projects/scan',
+  PROJECT_SYNC: '/projects/sync',
+  projectConflicts: (projectId: string) => `/projects/${projectId}/conflicts`,
+  projectResolveConflict: (projectId: string) => `/projects/${projectId}/conflicts/resolve`,
+  projectLegacyIgnore: (projectId: string) => `/projects/${projectId}/legacy-ignore`,
+  projectCompile: (projectId: string) => `/projects/${projectId}/compile`,
+  projectFlows: (projectId: string) => `/projects/${projectId}/flows`,
+  projectFlowById: (projectId: string, flowId: string) =>
+    `/projects/${projectId}/flows/${flowId}`,
+  projectSimulateImpact: (projectId: string) => `/projects/${projectId}/simulate-impact`,
+  projectLearnedRules: (projectId: string) => `/projects/${projectId}/learned-rules`,
+  projectLearnedRuleById: (projectId: string, ruleId: string) =>
+    `/projects/${projectId}/learned-rules/${ruleId}`,
+} as const;
+
+export const POLLING_INTERVALS = {
+  HEALTH_MS: 8000,
+  PROJECTS_MS: 5000,
+  WS_RECONNECT_MS: 2500,
+} as const;
