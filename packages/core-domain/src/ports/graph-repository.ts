@@ -16,6 +16,8 @@ export interface SubgraphTraversalResult {
   edges: CodeEdge[];
   visitedFiles: string[];
   excludedLegacyFilesCount: number;
+  /** Optional shortest BFS hop distance by node/symbol ID (`0` for seeds). */
+  symbolDistances?: Record<string, number>;
 }
 
 export interface IGraphRepository {

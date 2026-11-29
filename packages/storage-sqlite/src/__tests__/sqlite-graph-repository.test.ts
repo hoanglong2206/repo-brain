@@ -177,6 +177,11 @@ describe('SqliteGraphRepository', () => {
       ]),
     );
     expect(hop2.symbols.map((s) => s.name)).not.toContain('legacyOrderMapper');
+    expect(hop2.symbolDistances).toEqual({
+      'src/controllers/order-controller.ts::createOrderHandler': 0,
+      'src/services/order-service.ts::OrderService.createOrder': 1,
+      'src/repos/order-repo.ts::OrderRepository.insert': 2,
+    });
 
     // 4. Co-change query returns only pairs strictly above 0.6 confidence
     const strongCoChanges = await repo.getStrongCoChanges(['src/services/order-service.ts'], 0.6);

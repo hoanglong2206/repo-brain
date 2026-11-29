@@ -69,7 +69,14 @@ class InMemoryGraphRepository implements IGraphRepository {
         excludedLegacyFilesCount += 1;
         continue;
       }
-      if (seedSymbolIds.includes(sym.id) || this.edges.some((e) => e.targetId === sym.id)) {
+      if (
+        seedSymbolIds.includes(sym.id) ||
+        this.edges.some(
+          (e) =>
+            (seedSymbolIds.includes(e.sourceId) && e.targetId === sym.id) ||
+            (seedSymbolIds.includes(e.targetId) && e.sourceId === sym.id),
+        )
+      ) {
         visitedSymbols.push(sym);
       }
     }
@@ -255,5 +262,114 @@ describe('QueryImpactSubgraphUseCase', () => {
     expect(result.value.symbols.length).toBeLessThan(repo.symbols.length);
     // Entry/seed symbol must be preserved first
     expect(result.value.symbols[0]?.name).toBe('createInvoice');
+  });
+
+  it('applies Hybrid Ranking (roleTag, hop distance, co-change, FTS5 BM25) over alphabetical path order when truncating', async () => {
+    const repo = new InMemoryGraphRepository();
+    const now = new Date().toISOString();
+
+    repo.files = [
+      {
+        path: 'src/orders/a-peripheral.test.ts',
+        lang: 'typescript',
+        contentHash: 't1',
+        roleTag: 'test',
+        isLegacy: false,
+        hotspotScore: 0,
+        updatedAt: now,
+      },
+      {
+        path: 'src/orders/z-order-controller.ts',
+        lang: 'typescript',
+        contentHash: 'c1',
+        roleTag: 'controller',
+        isLegacy: false,
+        hotspotScore: 0.1,
+        updatedAt: now,
+      },
+      {
+        path: 'src/orders/z-order-service.ts',
+        lang: 'typescript',
+        contentHash: 's1',
+        roleTag: 'service',
+        isLegacy: false,
+        hotspotScore: 0.1,
+        updatedAt: now,
+      },
+    ];
+
+    repo.symbols = [
+      {
+        id: 'src/orders/z-order-service.ts::createOrder',
+        filePath: 'src/orders/z-order-service.ts',
+        name: 'createOrder',
+        kind: 'function',
+        signature: 'export function createOrder(userId: string): Promise<Order>',
+        startLine: 1,
+        endLine: 20,
+        exported: true,
+      },
+      {
+        id: 'src/orders/a-peripheral.test.ts::testOrderHelper',
+        filePath: 'src/orders/a-peripheral.test.ts',
+        name: 'testOrderHelper',
+        kind: 'function',
+        signature: `function testOrderHelper(${'mockField: string, '.repeat(36)}flag: boolean): void`,
+        startLine: 1,
+        endLine: 25,
+        exported: false,
+      },
+      {
+        id: 'src/orders/z-order-controller.ts::postOrderRoute',
+        filePath: 'src/orders/z-order-controller.ts',
+        name: 'postOrderRoute',
+        kind: 'route',
+        signature: 'export function postOrderRoute(req: OrderRequest): Promise<OrderResponse>',
+        startLine: 1,
+        endLine: 15,
+        exported: true,
+      },
+    ];
+
+    repo.edges = [
+      {
+        sourceId: 'src/orders/z-order-controller.ts::postOrderRoute',
+        targetId: 'src/orders/z-order-service.ts::createOrder',
+        edgeType: 'CALLS',
+        weight: 1,
+      },
+      {
+        sourceId: 'src/orders/z-order-service.ts::createOrder',
+        targetId: 'src/orders/a-peripheral.test.ts::testOrderHelper',
+        edgeType: 'CALLS',
+        weight: 1,
+      },
+    ];
+
+    const useCase = new QueryImpactSubgraphUseCase(repo);
+    const result = await useCase.execute({
+      query: 'createOrder',
+      entryFiles: ['src/orders/z-order-service.ts'],
+      depth: 2,
+      maxTokens: 200,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    // Seed + 1-hop controller must outrank unexported test helper despite `a-...` alphabetical prefix
+    const returnedNames = result.value.symbols.map((s) => s.name);
+    expect(result.value.truncated).toBe(true);
+    expect(returnedNames).toContain('createOrder');
+    expect(returnedNames).toContain('postOrderRoute');
+    expect(returnedNames).not.toContain('testOrderHelper');
+    // Structural edges connecting retained nodes must remain preserved even after symbol truncation
+    expect(
+      result.value.edges.some(
+        (e) =>
+          e.sourceId === 'src/orders/z-order-controller.ts::postOrderRoute' &&
+          e.targetId === 'src/orders/z-order-service.ts::createOrder',
+      ),
+    ).toBe(true);
   });
 });

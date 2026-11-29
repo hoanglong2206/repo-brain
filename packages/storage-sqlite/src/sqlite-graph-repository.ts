@@ -310,6 +310,7 @@ export class SqliteGraphRepository implements IGraphRepository {
     const visitedModuleFiles = new Set<string>();
     const excludedLegacyFiles = new Set<string>();
     const collectedSymbols = new Map<string, SymbolNode>();
+    const symbolDistances: Record<string, number> = {};
     const collectedEdgeKeys = new Set<string>();
     const collectedEdges: CodeEdge[] = [];
 
@@ -330,6 +331,7 @@ export class SqliteGraphRepository implements IGraphRepository {
         queue.push({ nodeId: seedId, dist: 0 });
         if (sym) {
           collectedSymbols.set(sym.id, sym);
+          symbolDistances[sym.id] = 0;
         } else if (moduleFile) {
           visitedModuleFiles.add(moduleFile);
         }
@@ -341,6 +343,7 @@ export class SqliteGraphRepository implements IGraphRepository {
       if (!current) continue;
       if (current.dist >= depth) continue;
 
+      const nextDist = current.dist + 1;
       const incidentEdges = adjacency.get(current.nodeId) ?? [];
       for (const edge of incidentEdges) {
         const neighborId = edge.sourceId === current.nodeId ? edge.targetId : edge.sourceId;
@@ -362,10 +365,11 @@ export class SqliteGraphRepository implements IGraphRepository {
           visitedNodes.add(neighborId);
           if (neighborSym) {
             collectedSymbols.set(neighborSym.id, neighborSym);
+            symbolDistances[neighborSym.id] = nextDist;
           } else if (neighborFile) {
             visitedModuleFiles.add(neighborFile);
           }
-          queue.push({ nodeId: neighborId, dist: current.dist + 1 });
+          queue.push({ nodeId: neighborId, dist: nextDist });
         }
       }
     }
@@ -379,6 +383,7 @@ export class SqliteGraphRepository implements IGraphRepository {
       edges: collectedEdges,
       visitedFiles,
       excludedLegacyFilesCount: excludedLegacyFiles.size,
+      symbolDistances,
     };
   }
 
