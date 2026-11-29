@@ -1,0 +1,226 @@
+import type { ConflictItem, DbEntity, FileNode, SyncState } from '../entities/graph.js';
+import type {
+  BusinessFlow,
+  ExemplarItem,
+  GitRulesSummary,
+  NamingConventionRule,
+  VerificationProfileItem,
+} from '../entities/knowledge.js';
+import { domainError, err, ok, type Result } from '../entities/result.js';
+import type { IDbExtractor } from '../ports/db-extractor.js';
+import type { IGitMiner } from '../ports/git-miner.js';
+import type { IGraphRepository } from '../ports/graph-repository.js';
+import type { ILanguageExtractor } from '../ports/language-extractor.js';
+import type { ILlmSynthesizer, LlmMode } from '../ports/llm-synthesizer.js';
+import type { IWorkspaceReader } from '../ports/workspace-reader.js';
+import { extractSingleFile } from './scan-helpers.js';
+
+export type ScanPhase = 'walking' | 'ast' | 'db' | 'git' | 'storage' | 'llm' | 'completed';
+
+export interface ScanProgressEvent {
+  phase: ScanPhase;
+  percent: number;
+  message: string;
+  filesProcessed: number;
+  totalFiles: number;
+}
+
+export interface RunFullScanInput {
+  repoId: string;
+  projectRoot: string;
+  llmMode: LlmMode;
+  recencyWindowDays?: number;
+  hotspotCommitPrefixes?: string[];
+  excludeDirs?: string[];
+  onProgress?: (event: ScanProgressEvent) => void;
+}
+
+export interface RunFullScanOutput {
+  repoId: string;
+  projectRoot: string;
+  filesCount: number;
+  symbolsCount: number;
+  edgesCount: number;
+  dbEntitiesCount: number;
+  flowsCount: number;
+  conflicts: ConflictItem[];
+  namingRules: NamingConventionRule[];
+  gitRules: GitRulesSummary;
+  exemplars: ExemplarItem[];
+  verificationProfiles: VerificationProfileItem[];
+  architectureSummary: string;
+  domainGlossary: Record<string, string>;
+  flows: BusinessFlow[];
+  syncState: SyncState;
+  llmInvoked: boolean;
+  cacheHit: boolean;
+  durationMs: number;
+}
+
+const DEFAULT_EXCLUDE_DIRS = [
+  'node_modules',
+  '.git',
+  'dist',
+  'dist-electron',
+  'build',
+  '.turbo',
+  '.repo-brain',
+  'coverage',
+];
+
+export class RunFullScanUseCase {
+  constructor(
+    private readonly workspaceReader: IWorkspaceReader,
+    private readonly graphRepository: IGraphRepository,
+    private readonly languageExtractors: ILanguageExtractor[],
+    private readonly dbExtractors: IDbExtractor[],
+    private readonly gitMiner: IGitMiner,
+    private readonly llmSynthesizer: ILlmSynthesizer,
+  ) {}
+
+  async execute(input: RunFullScanInput): Promise<Result<RunFullScanOutput>> {
+    const startMs = Date.now();
+
+    if (!input.projectRoot.trim()) {
+      return err(domainError('INVALID_INPUT', 'projectRoot must not be empty.'));
+    }
+
+    const exists = await this.workspaceReader.exists(input.projectRoot);
+    if (!exists) {
+      return err(domainError('NOT_FOUND', `Project root does not exist: ${input.projectRoot}`));
+    }
+
+    const emit = (
+      phase: ScanPhase,
+      percent: number,
+      message: string,
+      filesProcessed: number,
+      totalFiles: number,
+    ): void => {
+      input.onProgress?.({ phase, percent, message, filesProcessed, totalFiles });
+    };
+
+    try {
+      emit('walking', 5, 'Scanning workspace files...', 0, 0);
+      const excludeDirs = input.excludeDirs ?? DEFAULT_EXCLUDE_DIRS;
+      const entries = await this.workspaceReader.listFiles(input.projectRoot, excludeDirs);
+      const relativePaths = entries.map((e) => e.relativePath);
+      const totalFiles = entries.length;
+
+      emit('git', 15, 'Mining Git history (Recency, Co-change, Hotspots)...', 0, totalFiles);
+      const gitResult = await this.gitMiner.mineRepository(input.projectRoot, relativePaths, {
+        recencyWindowDays: input.recencyWindowDays ?? 90,
+        hotspotCommitPrefixes: input.hotspotCommitPrefixes ?? ['fix:', 'hotfix:'],
+      });
+
+      const existingFiles = await this.graphRepository.getFiles();
+      const legacyMap = new Map(existingFiles.map((f) => [f.path, f.isLegacy]));
+
+      const nowIso = new Date().toISOString();
+      const fileNodes: FileNode[] = [];
+      const allSymbols = [];
+      const allEdges = [];
+      const allDbEntities: DbEntity[] = [];
+
+      for (let idx = 0; idx < entries.length; idx++) {
+        const entry = entries[idx];
+        if (!entry) continue;
+
+        const content = await this.workspaceReader.readFile(input.projectRoot, entry.relativePath);
+        const contentHash = this.workspaceReader.hashContent(content);
+        const hotspotScore = gitResult.fileHotspotScores[entry.relativePath] ?? 0;
+        const isLegacy = legacyMap.get(entry.relativePath) ?? false;
+
+        const bundle = await extractSingleFile({
+          relativePath: entry.relativePath,
+          content,
+          contentHash,
+          hotspotScore,
+          isLegacy,
+          nowIso,
+          languageExtractors: this.languageExtractors,
+          dbExtractors: this.dbExtractors,
+        });
+
+        fileNodes.push(bundle.fileNode);
+        allSymbols.push(...bundle.symbols);
+        allEdges.push(...bundle.edges);
+        allDbEntities.push(...bundle.dbEntities);
+
+        if (idx % 20 === 0 || idx === entries.length - 1) {
+          const pct = totalFiles > 0 ? 20 + Math.round(((idx + 1) / totalFiles) * 45) : 65;
+          emit('ast', pct, `Extracted AST & DB metadata (${idx + 1}/${totalFiles})`, idx + 1, totalFiles);
+        }
+      }
+
+      emit('storage', 70, 'Persisting Knowledge Graph & FTS5 index...', totalFiles, totalFiles);
+      const existingRules = await this.graphRepository.getLearnedRules();
+      await this.graphRepository.clearAll();
+      await this.graphRepository.upsertFiles(fileNodes);
+      await this.graphRepository.upsertSymbols(allSymbols);
+      await this.graphRepository.upsertEdges(allEdges);
+      await this.graphRepository.upsertDbEntities(allDbEntities);
+      await this.graphRepository.upsertCoChanges(gitResult.coChanges);
+      await this.graphRepository.upsertConflicts(gitResult.conflicts);
+      for (const rule of existingRules) {
+        await this.graphRepository.insertLearnedRule(rule);
+      }
+
+      emit('llm', 82, `Synthesizing business flows (${input.llmMode})...`, totalFiles, totalFiles);
+      const synthesis = await this.llmSynthesizer.synthesize({
+        projectRoot: input.projectRoot,
+        mode: input.llmMode,
+        files: fileNodes,
+        symbols: allSymbols,
+        edges: allEdges,
+        dbEntities: allDbEntities,
+      });
+
+      await this.graphRepository.upsertBusinessFlows(synthesis.flows);
+
+      const syncState: SyncState = {
+        repoId: input.repoId,
+        currentBranch: gitResult.currentBranch,
+        lastIndexedSha: gitResult.headSha,
+        lastSyncedAt: new Date().toISOString(),
+      };
+      await this.graphRepository.saveSyncState(syncState);
+
+      const verificationProfiles = await this.workspaceReader.detectVerificationProfiles(
+        input.projectRoot,
+      );
+
+      emit('completed', 100, 'Full scan completed.', totalFiles, totalFiles);
+
+      return ok({
+        repoId: input.repoId,
+        projectRoot: input.projectRoot,
+        filesCount: fileNodes.length,
+        symbolsCount: allSymbols.length,
+        edgesCount: allEdges.length,
+        dbEntitiesCount: allDbEntities.length,
+        flowsCount: synthesis.flows.length,
+        conflicts: gitResult.conflicts,
+        namingRules: gitResult.namingRules,
+        gitRules: gitResult.gitRules,
+        exemplars: synthesis.exemplars,
+        verificationProfiles,
+        architectureSummary: synthesis.architectureSummary,
+        domainGlossary: synthesis.domainGlossary,
+        flows: synthesis.flows,
+        syncState,
+        llmInvoked: synthesis.llmInvoked,
+        cacheHit: synthesis.cacheHit,
+        durationMs: Date.now() - startMs,
+      });
+    } catch (cause) {
+      return err(
+        domainError(
+          'EXTRACTION_ERROR',
+          cause instanceof Error ? cause.message : 'Full scan failed unexpectedly.',
+          cause,
+        ),
+      );
+    }
+  }
+}
