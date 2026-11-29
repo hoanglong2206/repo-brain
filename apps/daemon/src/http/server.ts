@@ -1,0 +1,408 @@
+import cors from '@fastify/cors';
+import websocket from '@fastify/websocket';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import Fastify, { type FastifyInstance } from 'fastify';
+import {
+  CompileContextPackRequestSchema,
+  HealthResponseDtoSchema,
+  IncrementalSyncRequestSchema,
+  ProposeLearnedRuleInputSchema,
+  ProjectSummaryDtoSchema,
+  QueryImpactSubgraphInputSchema,
+  ResolveConflictRequestSchema,
+  ReviewLearnedRuleRequestSchema,
+  TriggerScanRequestSchema,
+  UpdateFlowRequestSchema,
+} from '@repo-brain/contracts';
+import { z } from 'zod';
+import { createCorrelationId, logger } from '../logger.js';
+import { createRepoBrainMcpServer } from '../mcp/mcp-server.js';
+import type { ManagedProject, ProjectRegistry } from '../project-registry.js';
+import { ScanWorkerPool } from '../workers/worker-pool.js';
+import { WsProgressHub } from './ws-hub.js';
+
+const LegacyIgnoreUpdateSchema = z.object({
+  paths: z.array(z.string()).min(1),
+  isLegacy: z.boolean(),
+});
+
+export async function createDaemonServer(registry: ProjectRegistry): Promise<{
+  app: FastifyInstance;
+  wsHub: WsProgressHub;
+}> {
+  const app = Fastify({ logger: false });
+  const wsHub = new WsProgressHub();
+  const workerPool = new ScanWorkerPool();
+
+  await app.register(cors, { origin: true });
+  await app.register(websocket);
+
+  // WebSocket progress hub
+  app.get('/ws/events', { websocket: true }, (socket) => {
+    wsHub.register(socket);
+    socket.on('close', () => {
+      wsHub.unregister(socket);
+    });
+  });
+
+  app.get('/health', async () => {
+    return HealthResponseDtoSchema.parse({
+      status: 'ok',
+      version: '0.1.0',
+      uptimeSeconds: Math.round(process.uptime()),
+      activeProjects: registry.listProjects().length,
+      llmMode: registry.getDefaultLlmMode(),
+    });
+  });
+
+  app.get('/projects', async () => {
+    const summaries = await Promise.all(
+      registry.listProjects().map((proj) => buildProjectSummary(proj)),
+    );
+    return { projects: summaries };
+  });
+
+  app.post('/projects/scan', async (req, reply) => {
+    const parsed = TriggerScanRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.flatten() });
+    }
+
+    const correlationId = createCorrelationId('scan');
+    const project = registry.getOrCreateProject(parsed.data.projectRoot);
+    const llmMode = parsed.data.llmMode ?? registry.getDefaultLlmMode();
+
+    wsHub.broadcast({
+      type: 'scan:started',
+      projectId: project.id,
+      projectRoot: project.rootPath,
+      timestamp: new Date().toISOString(),
+    });
+
+    try {
+      const output = await workerPool.runScan(project, llmMode, (progress) => {
+        wsHub.broadcast({
+          type: 'scan:progress',
+          projectId: project.id,
+          phase: progress.phase,
+          percent: progress.percent,
+          message: progress.message,
+          filesProcessed: progress.filesProcessed,
+          totalFiles: progress.totalFiles,
+          timestamp: new Date().toISOString(),
+        });
+      });
+
+      project.metadata.namingRules = output.namingRules;
+      project.metadata.gitRules = output.gitRules;
+      project.metadata.exemplars = output.exemplars;
+      project.metadata.verificationProfiles = output.verificationProfiles;
+      project.metadata.architectureSummary = output.architectureSummary;
+      project.metadata.domainGlossary = output.domainGlossary;
+
+      wsHub.broadcast({
+        type: 'scan:completed',
+        projectId: project.id,
+        filesCount: output.filesCount,
+        symbolsCount: output.symbolsCount,
+        flowsCount: output.flowsCount,
+        durationMs: output.durationMs,
+        timestamp: new Date().toISOString(),
+      });
+
+      logger.info({
+        component: 'daemon.http',
+        correlationId,
+        projectId: project.id,
+        filesCount: output.filesCount,
+        durationMs: output.durationMs,
+      });
+
+      const summary = await buildProjectSummary(project);
+      return { project: summary, scan: output };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Scan failed';
+      wsHub.broadcast({
+        type: 'scan:failed',
+        projectId: project.id,
+        error: message,
+        timestamp: new Date().toISOString(),
+      });
+      logger.error({ component: 'daemon.http', correlationId, err: message });
+      return reply.status(500).send({ error: message });
+    }
+  });
+
+  app.post('/projects/sync', async (req, reply) => {
+    const parsed = IncrementalSyncRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.flatten() });
+    }
+
+    const correlationId = createCorrelationId('sync');
+    const project = registry.getOrCreateProject(parsed.data.projectRoot);
+    const result = await project.runIncrementalSync.execute({
+      repoId: project.id,
+      projectRoot: project.rootPath,
+      llmMode: registry.getDefaultLlmMode(),
+    });
+
+    if (!result.ok) {
+      logger.error({ component: 'daemon.http', correlationId, err: result.error.message });
+      return reply.status(500).send({ error: result.error.message });
+    }
+
+    wsHub.broadcast({
+      type: 'sync:completed',
+      projectId: project.id,
+      changedFilesCount: result.value.changedFilesCount,
+      semanticChangeDetected: result.value.semanticChangeDetected,
+      timestamp: new Date().toISOString(),
+    });
+
+    return {
+      projectId: project.id,
+      synced: result.value.synced,
+      reason: result.value.reason,
+      changedFilesCount: result.value.changedFilesCount,
+      semanticChangeDetected: result.value.semanticChangeDetected,
+      llmInvoked: result.value.llmInvoked,
+      fromSha: result.value.fromSha,
+      toSha: result.value.toSha,
+      durationMs: result.value.durationMs,
+    };
+  });
+
+  app.get<{ Params: { id: string } }>('/projects/:id/conflicts', async (req, reply) => {
+    const project = registry.getProjectById(req.params.id);
+    if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+    const [conflicts, files] = await Promise.all([
+      project.repository.getConflicts(),
+      project.repository.getFiles(),
+    ]);
+
+    return {
+      conflicts,
+      namingRules: project.metadata.namingRules,
+      files: files.map((f) => ({
+        path: f.path,
+        roleTag: f.roleTag,
+        isLegacy: f.isLegacy,
+        hotspotScore: f.hotspotScore,
+      })),
+    };
+  });
+
+  app.post<{ Params: { id: string } }>('/projects/:id/conflicts/resolve', async (req, reply) => {
+    const project = registry.getProjectById(req.params.id);
+    if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+    const parsed = ResolveConflictRequestSchema.safeParse(req.body);
+    if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
+
+    const resolved = await project.repository.resolveConflict(
+      parsed.data.conflictId,
+      parsed.data.resolution,
+    );
+    if (!resolved) return reply.status(404).send({ error: 'Conflict not found' });
+
+    if (parsed.data.resolution === 'mark_legacy_ignore') {
+      const targetPaths = parsed.data.markLegacyPaths ?? resolved.legacyFiles;
+      await project.repository.markFilesLegacy(targetPaths, true);
+    }
+
+    return { conflict: resolved };
+  });
+
+  app.post<{ Params: { id: string } }>('/projects/:id/legacy-ignore', async (req, reply) => {
+    const project = registry.getProjectById(req.params.id);
+    if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+    const parsed = LegacyIgnoreUpdateSchema.safeParse(req.body);
+    if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
+
+    await project.repository.markFilesLegacy(parsed.data.paths, parsed.data.isLegacy);
+    return { updated: parsed.data.paths.length, isLegacy: parsed.data.isLegacy };
+  });
+
+  app.post<{ Params: { id: string } }>('/projects/:id/compile', async (req, reply) => {
+    const project = registry.getProjectById(req.params.id);
+    if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+    const parsed = CompileContextPackRequestSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
+
+    const verificationProfiles =
+      project.metadata.verificationProfiles.length > 0
+        ? project.metadata.verificationProfiles
+        : await project.workspaceReader.detectVerificationProfiles(project.rootPath);
+
+    const result = await project.compileContextPack.execute({
+      projectRoot: project.rootPath,
+      projectName: project.name,
+      architectureOverview:
+        parsed.data.architectureOverview ?? project.metadata.architectureSummary,
+      domainGlossary: parsed.data.domainGlossary ?? project.metadata.domainGlossary,
+      namingRules: project.metadata.namingRules,
+      legacyIgnorePaths: parsed.data.legacyIgnorePaths,
+      gitRules: project.metadata.gitRules,
+      exemplars: project.metadata.exemplars,
+      verificationProfiles,
+    });
+
+    if (!result.ok) {
+      return reply.status(500).send({ error: result.error.message });
+    }
+
+    project.metadata.compiledAt = result.value.compiledAt;
+    wsHub.broadcast({
+      type: 'compile:completed',
+      projectId: project.id,
+      generatedFiles: result.value.generatedFiles,
+      timestamp: new Date().toISOString(),
+    });
+
+    return result.value;
+  });
+
+  app.get<{ Params: { id: string } }>('/projects/:id/flows', async (req, reply) => {
+    const project = registry.getProjectById(req.params.id);
+    if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+    const [flows, edges, dbEntities] = await Promise.all([
+      project.repository.getBusinessFlows(),
+      project.repository.getAllEdges(),
+      project.repository.getDbEntities(),
+    ]);
+    return { flows, edges: edges.slice(0, 150), dbEntities };
+  });
+
+  app.patch<{ Params: { id: string; flowId: string } }>(
+    '/projects/:id/flows/:flowId',
+    async (req, reply) => {
+      const project = registry.getProjectById(req.params.id);
+      if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+      const parsed = UpdateFlowRequestSchema.safeParse(req.body);
+      if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
+
+      const updated = await project.repository.updateBusinessFlow(req.params.flowId, parsed.data);
+      if (!updated) return reply.status(404).send({ error: 'Business flow not found' });
+      return { flow: updated };
+    },
+  );
+
+  app.post<{ Params: { id: string } }>('/projects/:id/simulate-impact', async (req, reply) => {
+    const project = registry.getProjectById(req.params.id);
+    if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+    const parsed = QueryImpactSubgraphInputSchema.safeParse(req.body);
+    if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
+
+    const result = await project.queryImpactSubgraph.execute(parsed.data);
+    if (!result.ok) return reply.status(400).send({ error: result.error.message });
+    return result.value;
+  });
+
+  app.get<{ Params: { id: string } }>('/projects/:id/learned-rules', async (req, reply) => {
+    const project = registry.getProjectById(req.params.id);
+    if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+    const rules = await project.repository.getLearnedRules();
+    return { rules };
+  });
+
+  app.post<{ Params: { id: string } }>('/projects/:id/learned-rules', async (req, reply) => {
+    const project = registry.getProjectById(req.params.id);
+    if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+    const parsed = ProposeLearnedRuleInputSchema.safeParse(req.body);
+    if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
+
+    const result = await project.proposeLearnedRule.execute(parsed.data);
+    if (!result.ok) return reply.status(400).send({ error: result.error.message });
+    return { rule: result.value, queuedForReview: true };
+  });
+
+  app.patch<{ Params: { id: string; ruleId: string } }>(
+    '/projects/:id/learned-rules/:ruleId',
+    async (req, reply) => {
+      const project = registry.getProjectById(req.params.id);
+      if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+      const parsed = ReviewLearnedRuleRequestSchema.safeParse(req.body);
+      if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
+
+      const updated = await project.repository.updateLearnedRuleStatus(
+        req.params.ruleId,
+        parsed.data.status,
+        parsed.data.scopeGlob,
+      );
+      if (!updated) return reply.status(404).send({ error: 'Rule not found' });
+
+      if (parsed.data.status === 'approved') {
+        await project.compileContextPack.execute({
+          projectRoot: project.rootPath,
+          projectName: project.name,
+          architectureOverview: project.metadata.architectureSummary,
+          domainGlossary: project.metadata.domainGlossary,
+          namingRules: project.metadata.namingRules,
+          gitRules: project.metadata.gitRules,
+          exemplars: project.metadata.exemplars,
+          verificationProfiles: project.metadata.verificationProfiles,
+        });
+      }
+
+      wsHub.broadcast({
+        type: 'learned-rule:updated',
+        projectId: project.id,
+        ruleId: updated.id,
+        status: updated.status,
+        timestamp: new Date().toISOString(),
+      });
+
+      return { rule: updated };
+    },
+  );
+
+  // Streamable HTTP MCP Endpoint
+  app.all('/mcp', async (req, reply) => {
+    const projectRootHeader = req.headers['x-repo-brain-project'];
+    const queryRoot = (req.query as { projectRoot?: string } | undefined)?.projectRoot;
+    const projectRoot =
+      typeof projectRootHeader === 'string' ? projectRootHeader : queryRoot;
+
+    const mcpServer = createRepoBrainMcpServer(registry, projectRoot);
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+    });
+
+    await mcpServer.connect(transport);
+    await transport.handleRequest(req.raw, reply.raw, req.body);
+    return reply.hijack();
+  });
+
+  return { app, wsHub };
+}
+
+async function buildProjectSummary(project: ManagedProject) {
+  const [stats, syncState] = await Promise.all([
+    project.repository.getStats(),
+    project.repository.getSyncState(project.id),
+  ]);
+
+  return ProjectSummaryDtoSchema.parse({
+    id: project.id,
+    name: project.name,
+    rootPath: project.rootPath,
+    filesCount: stats.filesCount,
+    symbolsCount: stats.symbolsCount,
+    edgesCount: stats.edgesCount,
+    flowsCount: stats.flowsCount,
+    pendingConflictsCount: stats.pendingConflictsCount,
+    pendingRulesCount: stats.pendingRulesCount,
+    syncState,
+    compiledAt: project.metadata.compiledAt,
+  });
+}
