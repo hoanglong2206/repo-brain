@@ -2,6 +2,7 @@ import type { ConflictItemDto } from '@repo-brain/contracts';
 import { API_ENDPOINTS } from '@/constant';
 import { daemonAxios } from '@/lib/axios';
 import type { ProjectConflictsResponse, ResolveConflictPayload } from '../types';
+export { matchesGlobPattern } from './glob-matcher';
 
 export const conventionReviewService = {
   async getConflicts(projectId: string): Promise<ProjectConflictsResponse> {

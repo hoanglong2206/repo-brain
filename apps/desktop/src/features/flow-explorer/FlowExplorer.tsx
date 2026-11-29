@@ -1,8 +1,10 @@
-import { CheckCircle } from 'lucide-react';
+import { CheckCircle, GitFork, Workflow } from 'lucide-react';
 import { EmptyProjectState, PageHeader } from '@/component/shared';
 import { Button } from '@/component/ui';
 import { FlowCanvas } from './components/flow-canvas/FlowCanvas';
+import { FlowEditorCard } from './components/flow-editor/FlowEditorCard';
 import { FlowSidebar } from './components/flow-sidebar/FlowSidebar';
+import { NodeInspectorCard } from './components/node-inspector/NodeInspectorCard';
 import { useFlowExplorer } from './hooks/use-flow-explorer';
 
 export function FlowExplorer() {
@@ -11,9 +13,19 @@ export function FlowExplorer() {
     flows,
     dbEntities,
     activeFlow,
+    viewMode,
+    setViewMode,
     graph,
+    inspectedNode,
+    inspectedSymbols,
+    isLoadingSymbols,
+    clearInspectedNode,
+    inspectGraphNode,
+    inspectDbEntity,
     selectFlow,
     toggleVerified,
+    saveFlowEdits,
+    isSavingFlow,
   } = useFlowExplorer();
 
   if (!activeProjectId) {
@@ -27,18 +39,36 @@ export function FlowExplorer() {
         highlight="DB Explorer"
         description="Inspect and verify synthesized end-to-end flows (UI / Route -> Service -> Persistence -> DB)."
         actions={
-          activeFlow ? (
+          <div className="flex flex-wrap items-center gap-2">
             <Button
-              variant={activeFlow.verified ? 'secondary' : 'default'}
-              className={
-                activeFlow.verified ? 'bg-emerald-600 text-white hover:bg-emerald-500' : undefined
-              }
-              onClick={() => toggleVerified(activeFlow.id, !activeFlow.verified)}
+              size="sm"
+              variant={viewMode === 'flow' ? 'default' : 'outline'}
+              onClick={() => setViewMode('flow')}
             >
-              <CheckCircle className="h-4 w-4" />
-              {activeFlow.verified ? 'Verified Flow' : 'Mark Verified'}
+              <Workflow className="h-3.5 w-3.5" />
+              Business Flow
             </Button>
-          ) : null
+            <Button
+              size="sm"
+              variant={viewMode === 'module-graph' ? 'default' : 'outline'}
+              onClick={() => setViewMode('module-graph')}
+            >
+              <GitFork className="h-3.5 w-3.5" />
+              Module Graph
+            </Button>
+            {activeFlow ? (
+              <Button
+                variant={activeFlow.verified ? 'secondary' : 'default'}
+                className={
+                  activeFlow.verified ? 'bg-emerald-600 text-white hover:bg-emerald-500' : undefined
+                }
+                onClick={() => toggleVerified(activeFlow.id, !activeFlow.verified)}
+              >
+                <CheckCircle className="h-4 w-4" />
+                {activeFlow.verified ? 'Verified Flow' : 'Mark Verified'}
+              </Button>
+            ) : null}
+          </div>
         }
       />
 
@@ -48,8 +78,28 @@ export function FlowExplorer() {
           dbEntities={dbEntities}
           activeFlowId={activeFlow?.id}
           onSelectFlow={selectFlow}
+          onInspectDbEntity={inspectDbEntity}
         />
-        <FlowCanvas graph={graph} />
+
+        <div className="space-y-4 lg:col-span-8">
+          <FlowCanvas graph={graph} viewMode={viewMode} onNodeClick={inspectGraphNode} />
+
+          <NodeInspectorCard
+            inspectedNode={inspectedNode}
+            symbols={inspectedSymbols}
+            isLoadingSymbols={isLoadingSymbols}
+            onClose={clearInspectedNode}
+          />
+
+          {viewMode === 'flow' && activeFlow ? (
+            <FlowEditorCard
+              key={activeFlow.id}
+              flow={activeFlow}
+              isSaving={isSavingFlow}
+              onSave={saveFlowEdits}
+            />
+          ) : null}
+        </div>
       </div>
     </div>
   );

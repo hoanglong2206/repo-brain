@@ -1,4 +1,4 @@
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useProjects } from '@/hooks';
 import { appQueryClient, queryKeys } from '@/lib/react-query';
 import { useDesktopStore } from '@/stores';
@@ -11,7 +11,20 @@ export function useScanDashboard() {
   const { projects, activeProject, setActiveProjectId } = useProjects();
   const { projectRootInput, llmMode, setProjectRootInput, setLlmMode } = useScanFormStore();
 
+  const activeProjectId = activeProject?.id ?? null;
   const effectiveProjectRoot = projectRootInput.trim() || activeProject?.rootPath || '';
+
+  const integrationQuery = useQuery({
+    queryKey: queryKeys.integrationStatus(daemonUrl, activeProjectId),
+    queryFn: () => scanDashboardService.getIntegrationStatus(activeProjectId!),
+    enabled: Boolean(activeProjectId),
+  });
+
+  const contextPackQuery = useQuery({
+    queryKey: queryKeys.contextPack(daemonUrl, activeProjectId),
+    queryFn: () => scanDashboardService.getContextPack(activeProjectId!),
+    enabled: Boolean(activeProjectId),
+  });
 
   const scanMutation = useMutation({
     mutationFn: () =>
@@ -22,6 +35,9 @@ export function useScanDashboard() {
     onSuccess: (data) => {
       setActiveProjectId(data.project.id);
       void appQueryClient.invalidateQueries({ queryKey: queryKeys.projects(daemonUrl) });
+      void appQueryClient.invalidateQueries({
+        queryKey: queryKeys.integrationStatus(daemonUrl, data.project.id),
+      });
     },
   });
 
@@ -39,6 +55,24 @@ export function useScanDashboard() {
     },
     onSuccess: () => {
       void appQueryClient.invalidateQueries({ queryKey: queryKeys.projects(daemonUrl) });
+      void appQueryClient.invalidateQueries({
+        queryKey: queryKeys.contextPack(daemonUrl, activeProjectId),
+      });
+      void appQueryClient.invalidateQueries({
+        queryKey: queryKeys.integrationStatus(daemonUrl, activeProjectId),
+      });
+    },
+  });
+
+  const installHooksMutation = useMutation({
+    mutationFn: () => {
+      if (!activeProject) throw new Error('No active project');
+      return scanDashboardService.installHooks(activeProject.id);
+    },
+    onSuccess: () => {
+      void appQueryClient.invalidateQueries({
+        queryKey: queryKeys.integrationStatus(daemonUrl, activeProjectId),
+      });
     },
   });
 
@@ -62,9 +96,12 @@ export function useScanDashboard() {
     llmMode,
     scanProgress,
     canBrowseDirectory: Boolean(window.repoBrainDesktop),
+    integrationStatus: integrationQuery.data ?? null,
+    contextPack: contextPackQuery.data ?? null,
     scanMutation,
     syncMutation,
     compileMutation,
+    installHooksMutation,
     setProjectRootInput,
     setLlmMode,
     handleBrowseDirectory,

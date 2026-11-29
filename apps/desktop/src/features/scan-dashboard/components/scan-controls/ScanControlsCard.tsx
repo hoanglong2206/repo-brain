@@ -1,5 +1,5 @@
 import { FolderOpen, Play } from 'lucide-react';
-import type { LlmMode } from '@repo-brain/contracts';
+import type { LlmMode, SyncResultDto } from '@repo-brain/contracts';
 import { StatusBanner } from '@/component/shared';
 import { Button, Card, CardContent, Input, Progress, Select } from '@/component/ui';
 import type { ScanProgressState } from '@/stores';
@@ -12,6 +12,7 @@ export interface ScanControlsCardProps {
   scanProgress: ScanProgressState;
   isScanning: boolean;
   scanError: string | null;
+  syncResult: SyncResultDto | null;
   compileSuccessInfo: { files: string[]; outputDir: string } | null;
   onProjectRootChange: (value: string) => void;
   onLlmModeChange: (mode: LlmMode) => void;
@@ -27,6 +28,7 @@ export function ScanControlsCard({
   scanProgress,
   isScanning,
   scanError,
+  syncResult,
   compileSuccessInfo,
   onProjectRootChange,
   onLlmModeChange,
@@ -79,6 +81,14 @@ export function ScanControlsCard({
           </div>
           <Progress value={scanProgress.percent} />
         </div>
+
+        {syncResult ? (
+          <StatusBanner tone={syncResult.semanticChangeDetected ? 'warning' : 'info'}>
+            Incremental Sync ({syncResult.reason}): {syncResult.changedFilesCount} file(s) changed,
+            Semantic Trigger={String(syncResult.semanticChangeDetected)}, LLM invoked=
+            {String(syncResult.llmInvoked)} ({syncResult.durationMs}ms)
+          </StatusBanner>
+        ) : null}
 
         {compileSuccessInfo ? (
           <StatusBanner tone="success">

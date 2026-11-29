@@ -7,6 +7,7 @@ export interface FlowSidebarProps {
   dbEntities: DbEntityDto[];
   activeFlowId: string | undefined;
   onSelectFlow: (flowId: string) => void;
+  onInspectDbEntity: (entity: DbEntityDto) => void;
 }
 
 export function FlowSidebar({
@@ -14,6 +15,7 @@ export function FlowSidebar({
   dbEntities,
   activeFlowId,
   onSelectFlow,
+  onInspectDbEntity,
 }: FlowSidebarProps) {
   return (
     <Card className="max-h-[540px] overflow-y-auto py-5 lg:col-span-4">
@@ -57,9 +59,11 @@ export function FlowSidebar({
           </h3>
           <div className="space-y-1.5">
             {dbEntities.map((db) => (
-              <div
+              <button
                 key={db.tableName}
-                className="rounded border border-border bg-background/60 px-2.5 py-1.5 text-xs"
+                type="button"
+                onClick={() => onInspectDbEntity(db)}
+                className="w-full cursor-pointer rounded border border-border bg-background/60 px-2.5 py-1.5 text-left text-xs transition hover:border-emerald-600"
               >
                 <div className="font-mono text-emerald-300">
                   {db.schemaName}.{db.tableName}
@@ -67,7 +71,7 @@ export function FlowSidebar({
                 <div className="text-muted-foreground">
                   {db.columns.length} cols, {db.relations.length} rels
                 </div>
-              </div>
+              </button>
             ))}
           </div>
         </div>

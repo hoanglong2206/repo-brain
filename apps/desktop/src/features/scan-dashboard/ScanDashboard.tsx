@@ -1,6 +1,8 @@
 import { Lock } from 'lucide-react';
 import { PageHeader } from '@/component/shared';
 import { Button } from '@/component/ui';
+import { ContextPackPreviewCard } from './components/context-pack-preview/ContextPackPreviewCard';
+import { IntegrationPanelCard } from './components/integration-panel/IntegrationPanelCard';
 import { ProjectMetricsGrid } from './components/project-list/ProjectMetricsGrid';
 import { RegisteredProjectsCard } from './components/project-list/RegisteredProjectsCard';
 import { ScanControlsCard } from './components/scan-controls/ScanControlsCard';
@@ -15,9 +17,12 @@ export function ScanDashboard() {
     llmMode,
     scanProgress,
     canBrowseDirectory,
+    integrationStatus,
+    contextPack,
     scanMutation,
     syncMutation,
     compileMutation,
+    installHooksMutation,
     setProjectRootInput,
     setLlmMode,
     handleBrowseDirectory,
@@ -52,6 +57,7 @@ export function ScanDashboard() {
         scanProgress={scanProgress}
         isScanning={scanMutation.isPending}
         scanError={scanMutation.isError ? scanMutation.error.message : null}
+        syncResult={syncMutation.isSuccess ? syncMutation.data : null}
         compileSuccessInfo={
           compileMutation.isSuccess
             ? {
@@ -75,6 +81,19 @@ export function ScanDashboard() {
         onSync={() => syncMutation.mutate()}
         onSelectProject={handleSelectProject}
       />
+
+      {activeProject ? (
+        <>
+          <IntegrationPanelCard
+            projectRoot={activeProject.rootPath}
+            status={integrationStatus}
+            isInstallingHooks={installHooksMutation.isPending}
+            hooksError={installHooksMutation.isError ? installHooksMutation.error.message : null}
+            onInstallHooks={() => installHooksMutation.mutate()}
+          />
+          <ContextPackPreviewCard contextPack={contextPack} />
+        </>
+      ) : null}
     </div>
   );
 }

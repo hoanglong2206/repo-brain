@@ -14,9 +14,10 @@ export function ConflictCardItem({ conflict, onResolve }: ConflictCardItemProps)
       <CardContent className="space-y-3">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <AlertTriangle className="h-4 w-4 text-amber-400" />
               <h2 className="font-semibold text-foreground">{conflict.title}</h2>
+              <Badge variant="outline">{conflict.category}</Badge>
               <Badge
                 variant={conflict.resolution === 'pending' ? 'outline' : 'secondary'}
                 className={

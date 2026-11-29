@@ -1,5 +1,7 @@
 import type { ConflictItemDto, ConflictResolution } from '@repo-brain/contracts';
 
+export type ConflictCategoryFilter = 'all' | ConflictItemDto['category'];
+
 export interface ProjectFileEntry {
   path: string;
   roleTag: string;
