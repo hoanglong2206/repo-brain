@@ -146,8 +146,12 @@ export class GitIntelligenceMiner implements IGitMiner {
       }
     }
 
-    const { namingRules, conflicts } = analyzeNamingAndConflicts(files, fileRecencyScores);
-    const gitRules = inferGitRules(commits, branchNames);
+    const { namingRules, conflicts: namingConflicts } = analyzeNamingAndConflicts(
+      files,
+      fileRecencyScores,
+    );
+    const { gitRules, gitConflict } = inferGitRules(commits, branchNames, fileRecencyScores);
+    const conflicts = gitConflict ? [...namingConflicts, gitConflict] : namingConflicts;
 
     return {
       currentBranch,
@@ -298,10 +302,18 @@ function analyzeNamingAndConflicts(
   return { namingRules, conflicts };
 }
 
-function inferGitRules(commits: ParsedCommitRecord[], branchNames: string[]): GitRulesSummary {
-  const conventionalCount = commits.filter((c) =>
+function inferGitRules(
+  commits: ParsedCommitRecord[],
+  branchNames: string[],
+  recencyScores: Record<string, number>,
+): { gitRules: GitRulesSummary; gitConflict: ConflictItem | null } {
+  const conventionalCommits = commits.filter((c) =>
     /^(feat|fix|refactor|docs|test|chore|perf|build)(\([a-z0-9-]+\))?: .+/.test(c.subject),
-  ).length;
+  );
+  const nonConventionalCommits = commits.filter(
+    (c) => !/^(feat|fix|refactor|docs|test|chore|perf|build)(\([a-z0-9-]+\))?: .+/.test(c.subject),
+  );
+  const conventionalCount = conventionalCommits.length;
   const usesConventional = commits.length === 0 || conventionalCount >= commits.length * 0.4;
 
   const detectedBranches = branchNames.filter((b) => b.includes('/')).slice(0, 6);
@@ -310,15 +322,52 @@ function inferGitRules(commits: ParsedCommitRecord[], branchNames: string[]): Gi
       ? Array.from(new Set(detectedBranches.map((b) => `${b.split('/')[0]}/<short-description>`)))
       : ['feat/<short-description>', 'fix/<short-description>', 'refactor/<short-description>', 'chore/<short-description>'];
 
+  let gitConflict: ConflictItem | null = null;
+  if (commits.length >= 4 && conventionalCount > 0 && nonConventionalCommits.length > 0) {
+    const ratio = conventionalCount / commits.length;
+    if (ratio >= 0.2 && ratio <= 0.8) {
+      const avgFilesRecency = (records: ParsedCommitRecord[]): number => {
+        const touched = records.flatMap((r) => r.files);
+        if (touched.length === 0) return 0.5;
+        const sum = touched.reduce((acc, f) => acc + (recencyScores[f] ?? 0.5), 0);
+        return Number((sum / touched.length).toFixed(2));
+      };
+
+      const dominantFiles = Array.from(
+        new Set(conventionalCommits.flatMap((c) => c.files)),
+      ).slice(0, 10);
+      const legacyFiles = Array.from(
+        new Set(nonConventionalCommits.flatMap((c) => c.files)),
+      ).slice(0, 10);
+
+      gitConflict = {
+        id: 'conflict_git_commit_convention',
+        category: 'git-convention',
+        title: 'Mixed commit message conventions detected',
+        description: `Commit history mixes Conventional Commits (${conventionalCount}) and freeform messages (${nonConventionalCommits.length}).`,
+        dominantPattern: 'Conventional Commits (feat/fix/refactor/chore: ...)',
+        legacyPattern: 'Freeform commit messages',
+        dominantFiles,
+        legacyFiles,
+        recencyScoreDominant: avgFilesRecency(conventionalCommits),
+        recencyScoreLegacy: avgFilesRecency(nonConventionalCommits),
+        resolution: 'pending',
+      };
+    }
+  }
+
   return {
-    branchPatterns,
-    commitMessageRegex: usesConventional
-      ? '^(feat|fix|refactor|docs|test|chore|perf|build)(\\([a-z0-9-]+\\))?: .+$'
-      : '^.{5,}$',
-    commitTypes: ['feat', 'fix', 'refactor', 'docs', 'test', 'chore'],
-    prChecklist: [
-      'Ensure typecheck, lint, and tests pass for affected packages.',
-      'Exclude legacy_ignore modules from new architectural patterns.',
-    ],
+    gitRules: {
+      branchPatterns,
+      commitMessageRegex: usesConventional
+        ? '^(feat|fix|refactor|docs|test|chore|perf|build)(\\([a-z0-9-]+\\))?: .+$'
+        : '^.{5,}$',
+      commitTypes: ['feat', 'fix', 'refactor', 'docs', 'test', 'chore'],
+      prChecklist: [
+        'Ensure typecheck, lint, and tests pass for affected packages.',
+        'Exclude legacy_ignore modules from new architectural patterns.',
+      ],
+    },
+    gitConflict,
   };
 }

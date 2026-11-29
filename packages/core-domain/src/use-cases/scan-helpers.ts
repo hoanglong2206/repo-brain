@@ -1,12 +1,16 @@
 import type { CodeEdge, DbEntity, FileNode, SymbolNode } from '../entities/graph.js';
 import type { IDbExtractor } from '../ports/db-extractor.js';
-import type { ILanguageExtractor } from '../ports/language-extractor.js';
+import type { ILanguageExtractor, ImportBinding } from '../ports/language-extractor.js';
 
 export interface FileExtractionBundle {
   fileNode: FileNode;
   symbols: SymbolNode[];
   edges: CodeEdge[];
   dbEntities: DbEntity[];
+  imports: string[];
+  importBindings: ImportBinding[];
+  tableHints: string[];
+  patternTags: string[];
 }
 
 export async function extractSingleFile(params: {
@@ -35,6 +39,10 @@ export async function extractSingleFile(params: {
   const symbols: SymbolNode[] = [];
   const edges: CodeEdge[] = [];
   const dbEntities: DbEntity[] = [];
+  let imports: string[] = [];
+  let importBindings: ImportBinding[] = [];
+  let tableHints: string[] = [];
+  let patternTags: string[] = [];
 
   for (const extractor of languageExtractors) {
     if (extractor.supportsFile(relativePath)) {
@@ -43,6 +51,12 @@ export async function extractSingleFile(params: {
       roleTag = result.roleTag;
       symbols.push(...result.symbols);
       edges.push(...result.edges);
+      imports = result.imports;
+      importBindings =
+        result.importBindings ??
+        result.imports.map((specifier) => ({ specifier, importedNames: [] }));
+      tableHints = result.tableHints ?? [];
+      patternTags = result.patternTags ?? [];
       break;
     }
   }
@@ -57,7 +71,7 @@ export async function extractSingleFile(params: {
 
   return {
     fileNode: {
-      path: relativePath,
+      path: relativePath.replace(/\\/g, '/'),
       lang,
       contentHash,
       roleTag,
@@ -68,6 +82,10 @@ export async function extractSingleFile(params: {
     symbols,
     edges,
     dbEntities,
+    imports,
+    importBindings,
+    tableHints,
+    patternTags,
   };
 }
 

@@ -1,4 +1,4 @@
-import type { SyncState } from '../entities/graph.js';
+import type { CodeEdge, SyncState } from '../entities/graph.js';
 import { domainError, err, ok, type Result } from '../entities/result.js';
 import type { IDbExtractor } from '../ports/db-extractor.js';
 import type { IGitMiner } from '../ports/git-miner.js';
@@ -6,6 +6,7 @@ import type { IGraphRepository } from '../ports/graph-repository.js';
 import type { ILanguageExtractor } from '../ports/language-extractor.js';
 import type { ILlmSynthesizer, LlmMode } from '../ports/llm-synthesizer.js';
 import type { IWorkspaceReader } from '../ports/workspace-reader.js';
+import { type FileLinkMetadata, linkCrossFileGraph } from './graph-linker.js';
 import { computeSemanticFingerprint, extractSingleFile } from './scan-helpers.js';
 
 export interface RunIncrementalSyncInput {
@@ -108,10 +109,20 @@ export class RunIncrementalSyncUseCase {
         await this.graphRepository.deleteFiles(deletedPaths);
       }
 
-      const existingFilesMap = new Map(
-        (await this.graphRepository.getFiles()).map((f) => [f.path, f]),
-      );
+      const [existingFiles, pathAliases] = await Promise.all([
+        this.graphRepository.getFiles(),
+        this.workspaceReader.readPathAliases
+          ? this.workspaceReader.readPathAliases(input.projectRoot)
+          : Promise.resolve({}),
+      ]);
+      const existingFilesMap = new Map(existingFiles.map((f) => [f.path, f]));
       const nowIso = new Date().toISOString();
+
+      const updatedBundles: Array<{
+        relPath: string;
+        rawEdges: CodeEdge[];
+        meta: FileLinkMetadata;
+      }> = [];
 
       for (const relPath of upsertPaths) {
         const exists = await this.workspaceReader.exists(
@@ -139,9 +150,44 @@ export class RunIncrementalSyncUseCase {
 
         await this.graphRepository.upsertFiles([bundle.fileNode]);
         await this.graphRepository.replaceFileSymbols(relPath, bundle.symbols);
-        await this.graphRepository.replaceFileOutgoingEdges(relPath, bundle.edges);
         if (bundle.dbEntities.length > 0) {
           await this.graphRepository.upsertDbEntities(bundle.dbEntities);
+        }
+
+        updatedBundles.push({
+          relPath,
+          rawEdges: bundle.edges,
+          meta: {
+            imports: bundle.imports,
+            importBindings: bundle.importBindings,
+            tableHints: bundle.tableHints,
+          },
+        });
+      }
+
+      if (updatedBundles.length > 0) {
+        const [allFiles, allSymbols, latestDbEntities] = await Promise.all([
+          this.graphRepository.getFiles(),
+          this.graphRepository.getAllSymbols(),
+          this.graphRepository.getDbEntities(),
+        ]);
+        const linkMetaMap = new Map<string, FileLinkMetadata>();
+        for (const item of updatedBundles) {
+          linkMetaMap.set(item.relPath.replace(/\\/g, '/'), item.meta);
+        }
+
+        for (const item of updatedBundles) {
+          const normPath = item.relPath.replace(/\\/g, '/');
+          const linked = linkCrossFileGraph({
+            files: allFiles,
+            symbols: allSymbols,
+            rawEdges: item.rawEdges,
+            dbEntities: latestDbEntities,
+            fileMetaMap: linkMetaMap,
+            pathAliases,
+          });
+          const fileOnlyEdges = linked.filter((e) => e.sourceId.startsWith(`${normPath}::`));
+          await this.graphRepository.replaceFileOutgoingEdges(item.relPath, fileOnlyEdges);
         }
       }
 

@@ -2,8 +2,11 @@ import type {
   AstExtractionResult,
   CodeEdge,
   ILanguageExtractor,
+  ImportBinding,
   SymbolNode,
 } from '@repo-brain/core-domain';
+
+const JAVA_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'new', 'super', 'this']);
 
 export class JavaSpringLanguageExtractor implements ILanguageExtractor {
   readonly id = 'java-spring';
@@ -18,24 +21,38 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
     const symbols: SymbolNode[] = [];
     const edges: CodeEdge[] = [];
     const imports: string[] = [];
+    const importBindings: ImportBinding[] = [];
+    const tableHints = new Set<string>();
+    const fieldTypes = new Map<string, string>();
     const fileNodeId = `${normalizedPath}::__module__`;
 
     let currentClassId: string | undefined;
+    let currentScopeId: string | undefined;
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]?.trim() ?? '';
       const lineNumber = i + 1;
 
-      const importMatch = /^import\s+([\w.]+);/.exec(line);
+      const importMatch = /^import\s+(?:static\s+)?([\w.*]+);/.exec(line);
       if (importMatch?.[1]) {
-        imports.push(importMatch[1]);
+        const spec = importMatch[1];
+        imports.push(spec);
+        const simple = spec.split('.').pop();
+        if (simple && simple !== '*') {
+          importBindings.push({ specifier: spec, importedNames: [simple] });
+        }
         edges.push({
           sourceId: fileNodeId,
-          targetId: importMatch[1],
+          targetId: spec,
           edgeType: 'IMPORTS',
           weight: 1,
         });
         continue;
+      }
+
+      const tableAnnoMatch = /@Table\s*\(\s*name\s*=\s*["']([^"']+)["']/.exec(line);
+      if (tableAnnoMatch?.[1]) {
+        tableHints.add(tableAnnoMatch[1]);
       }
 
       const typeMatch =
@@ -57,6 +74,11 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
         };
         symbols.push(sym);
         currentClassId = sym.id;
+        currentScopeId = sym.id;
+
+        if (content.includes('@Entity')) {
+          tableHints.add(className);
+        }
 
         if (typeMatch[5]) {
           for (const iface of typeMatch[5].split(',')) {
@@ -71,6 +93,16 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
             }
           }
         }
+        continue;
+      }
+
+      // Spring DI field declarations: `private final OrderService orderService;`
+      const fieldMatch =
+        /^(?:private|protected|public)\s+(?:final\s+)?([A-Z][A-Za-z0-9_]*)(?:<[^>]+>)?\s+([a-z][A-Za-z0-9_]*)\s*(?:=|;)/.exec(
+          line,
+        );
+      if (fieldMatch?.[1] && fieldMatch[2]) {
+        fieldTypes.set(fieldMatch[2], fieldMatch[1]);
         continue;
       }
 
@@ -105,9 +137,9 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
         /^(public|protected|private)\s+(?:static\s+)?([\w<>[\],\s]+?)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(([^)]*)\)/.exec(
           line,
         );
-      if (methodMatch?.[3] && methodMatch[3] !== 'if' && methodMatch[3] !== 'for') {
+      if (methodMatch?.[3] && !JAVA_KEYWORDS.has(methodMatch[3])) {
         const methodName = methodMatch[3];
-        symbols.push({
+        const sym: SymbolNode = {
           id: `${normalizedPath}::${methodName}`,
           filePath: normalizedPath,
           name: methodName,
@@ -116,25 +148,83 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
           startLine: lineNumber,
           endLine: lineNumber,
           exported: methodMatch[1] === 'public',
-        });
+        };
+        symbols.push(sym);
+        currentScopeId = sym.id;
+
+        // Capture constructor DI params (`public OrderController(OrderService orderService)`)
+        for (const param of (methodMatch[4] ?? '').split(',')) {
+          const pMatch = /\b([A-Z][A-Za-z0-9_]*)\s+([a-z][A-Za-z0-9_]*)$/.exec(param.trim());
+          if (pMatch?.[1] && pMatch[2]) {
+            fieldTypes.set(pMatch[2], pMatch[1]);
+          }
+        }
+        continue;
+      }
+
+      // Extract calls to injected dependencies (`orderService.createOrder(...)`)
+      const callRegex = /\b([a-z][A-Za-z0-9_]*)\.([a-z][A-Za-z0-9_]*)\s*\(/g;
+      let callMatch: RegExpExecArray | null;
+      while ((callMatch = callRegex.exec(line)) !== null) {
+        const receiver = callMatch[1];
+        const methodName = callMatch[2];
+        if (!receiver || !methodName || JAVA_KEYWORDS.has(methodName)) continue;
+        const targetType = fieldTypes.get(receiver);
+        if (targetType) {
+          edges.push({
+            sourceId: currentScopeId ?? currentClassId ?? fileNodeId,
+            targetId: methodName,
+            edgeType: 'CALLS',
+            weight: 0.9,
+          });
+          importBindings.push({
+            specifier: targetType,
+            importedNames: [methodName, targetType],
+          });
+          if (targetType.endsWith('Repository') || targetType.endsWith('Mapper')) {
+            const entityHint = targetType.replace(/(Repository|Mapper)$/, '');
+            if (entityHint) tableHints.add(entityHint);
+          }
+        }
       }
     }
 
-    const roleTag = inferJavaRoleTag(normalizedPath, content);
+    const patternTags: string[] = [];
+    if (imports.some((i) => i.includes('persistence') || i.includes('springframework.data'))) {
+      patternTags.push('db:orm');
+    }
+
+    const roleTag = inferJavaRoleTag(normalizedPath, content, symbols);
     return {
       language: 'java',
       roleTag,
       symbols,
       edges,
       imports,
+      importBindings,
+      tableHints: [...tableHints],
+      patternTags,
     };
   }
 }
 
-function inferJavaRoleTag(filePath: string, content: string): string {
-  if (content.includes('@RestController') || content.includes('@Controller')) return 'controller';
-  if (content.includes('@Service')) return 'service';
-  if (content.includes('@Repository') || content.includes('@Entity')) return 'persistence';
+function inferJavaRoleTag(filePath: string, content: string, symbols: SymbolNode[]): string {
+  if (
+    content.includes('@RestController') ||
+    content.includes('@Controller') ||
+    symbols.some((s) => s.kind === 'route') ||
+    filePath.toLowerCase().includes('controller')
+  ) {
+    return 'controller';
+  }
+  if (content.includes('@Service') || filePath.toLowerCase().includes('service')) return 'service';
+  if (
+    content.includes('@Repository') ||
+    content.includes('@Entity') ||
+    filePath.toLowerCase().includes('repository')
+  ) {
+    return 'persistence';
+  }
   if (filePath.includes('Test.java')) return 'test';
   return 'module';
 }

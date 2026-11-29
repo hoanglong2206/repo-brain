@@ -1,4 +1,11 @@
-import type { ConflictItem, DbEntity, FileNode, SyncState } from '../entities/graph.js';
+import type {
+  CodeEdge,
+  ConflictItem,
+  DbEntity,
+  FileNode,
+  SymbolNode,
+  SyncState,
+} from '../entities/graph.js';
 import type {
   BusinessFlow,
   ExemplarItem,
@@ -13,6 +20,8 @@ import type { IGraphRepository } from '../ports/graph-repository.js';
 import type { ILanguageExtractor } from '../ports/language-extractor.js';
 import type { ILlmSynthesizer, LlmMode } from '../ports/llm-synthesizer.js';
 import type { IWorkspaceReader } from '../ports/workspace-reader.js';
+import { detectMultiCategoryConflicts } from './conflict-detector.js';
+import { type FileLinkMetadata, linkCrossFileGraph } from './graph-linker.js';
 import { extractSingleFile } from './scan-helpers.js';
 
 export type ScanPhase = 'walking' | 'ast' | 'db' | 'git' | 'storage' | 'llm' | 'completed';
@@ -113,14 +122,22 @@ export class RunFullScanUseCase {
         hotspotCommitPrefixes: input.hotspotCommitPrefixes ?? ['fix:', 'hotfix:'],
       });
 
-      const existingFiles = await this.graphRepository.getFiles();
+      const [existingFiles, existingConflicts, pathAliases] = await Promise.all([
+        this.graphRepository.getFiles(),
+        this.graphRepository.getConflicts(),
+        this.workspaceReader.readPathAliases
+          ? this.workspaceReader.readPathAliases(input.projectRoot)
+          : Promise.resolve({}),
+      ]);
       const legacyMap = new Map(existingFiles.map((f) => [f.path, f.isLegacy]));
 
       const nowIso = new Date().toISOString();
       const fileNodes: FileNode[] = [];
-      const allSymbols = [];
-      const allEdges = [];
+      const allSymbols: SymbolNode[] = [];
+      const rawEdges: CodeEdge[] = [];
       const allDbEntities: DbEntity[] = [];
+      const fileMetaMap = new Map<string, FileLinkMetadata>();
+      const filePatternTags = new Map<string, string[]>();
 
       for (let idx = 0; idx < entries.length; idx++) {
         const entry = entries[idx];
@@ -144,24 +161,54 @@ export class RunFullScanUseCase {
 
         fileNodes.push(bundle.fileNode);
         allSymbols.push(...bundle.symbols);
-        allEdges.push(...bundle.edges);
+        rawEdges.push(...bundle.edges);
         allDbEntities.push(...bundle.dbEntities);
+        fileMetaMap.set(bundle.fileNode.path, {
+          imports: bundle.imports,
+          importBindings: bundle.importBindings,
+          tableHints: bundle.tableHints,
+        });
+        if (bundle.patternTags.length > 0) {
+          filePatternTags.set(bundle.fileNode.path, bundle.patternTags);
+        }
 
         if (idx % 20 === 0 || idx === entries.length - 1) {
           const pct = totalFiles > 0 ? 20 + Math.round(((idx + 1) / totalFiles) * 45) : 65;
-          emit('ast', pct, `Extracted AST & DB metadata (${idx + 1}/${totalFiles})`, idx + 1, totalFiles);
+          emit(
+            'ast',
+            pct,
+            `Extracted AST & DB metadata (${idx + 1}/${totalFiles})`,
+            idx + 1,
+            totalFiles,
+          );
         }
       }
+
+      const linkedEdges = linkCrossFileGraph({
+        files: fileNodes,
+        symbols: allSymbols,
+        rawEdges,
+        dbEntities: allDbEntities,
+        fileMetaMap,
+        pathAliases,
+      });
+
+      const mergedConflicts = detectMultiCategoryConflicts({
+        filePatternTags,
+        fileRecencyScores: gitResult.fileRecencyScores,
+        gitConflicts: gitResult.conflicts,
+        existingConflicts,
+      });
 
       emit('storage', 70, 'Persisting Knowledge Graph & FTS5 index...', totalFiles, totalFiles);
       const existingRules = await this.graphRepository.getLearnedRules();
       await this.graphRepository.clearAll();
       await this.graphRepository.upsertFiles(fileNodes);
       await this.graphRepository.upsertSymbols(allSymbols);
-      await this.graphRepository.upsertEdges(allEdges);
+      await this.graphRepository.upsertEdges(linkedEdges);
       await this.graphRepository.upsertDbEntities(allDbEntities);
       await this.graphRepository.upsertCoChanges(gitResult.coChanges);
-      await this.graphRepository.upsertConflicts(gitResult.conflicts);
+      await this.graphRepository.upsertConflicts(mergedConflicts);
       for (const rule of existingRules) {
         await this.graphRepository.insertLearnedRule(rule);
       }
@@ -172,7 +219,7 @@ export class RunFullScanUseCase {
         mode: input.llmMode,
         files: fileNodes,
         symbols: allSymbols,
-        edges: allEdges,
+        edges: linkedEdges,
         dbEntities: allDbEntities,
       });
 
@@ -197,10 +244,10 @@ export class RunFullScanUseCase {
         projectRoot: input.projectRoot,
         filesCount: fileNodes.length,
         symbolsCount: allSymbols.length,
-        edgesCount: allEdges.length,
+        edgesCount: linkedEdges.length,
         dbEntitiesCount: allDbEntities.length,
         flowsCount: synthesis.flows.length,
-        conflicts: gitResult.conflicts,
+        conflicts: mergedConflicts,
         namingRules: gitResult.namingRules,
         gitRules: gitResult.gitRules,
         exemplars: synthesis.exemplars,

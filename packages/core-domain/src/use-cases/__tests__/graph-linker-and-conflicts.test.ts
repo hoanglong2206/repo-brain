@@ -1,0 +1,230 @@
+import { describe, expect, it } from 'vitest';
+import { detectMultiCategoryConflicts } from '../conflict-detector.js';
+import { linkCrossFileGraph, type FileLinkMetadata } from '../graph-linker.js';
+
+describe('linkCrossFileGraph', () => {
+  it('resolves cross-file IMPORTS, CALLS, IMPLEMENTS, path aliases, and USES_TABLE edges', () => {
+    const now = new Date().toISOString();
+    const files = [
+      {
+        path: 'src/ports/order-repo.ts',
+        lang: 'typescript',
+        contentHash: 'h0',
+        roleTag: 'module',
+        isLegacy: false,
+        hotspotScore: 0,
+        updatedAt: now,
+      },
+      {
+        path: 'src/repos/prisma-order-repo.ts',
+        lang: 'typescript',
+        contentHash: 'h1',
+        roleTag: 'persistence',
+        isLegacy: false,
+        hotspotScore: 0.1,
+        updatedAt: now,
+      },
+      {
+        path: 'src/services/order-service.ts',
+        lang: 'typescript',
+        contentHash: 'h2',
+        roleTag: 'service',
+        isLegacy: false,
+        hotspotScore: 0.2,
+        updatedAt: now,
+      },
+      {
+        path: 'src/http/order-controller.ts',
+        lang: 'typescript',
+        contentHash: 'h3',
+        roleTag: 'controller',
+        isLegacy: false,
+        hotspotScore: 0.1,
+        updatedAt: now,
+      },
+    ];
+
+    const symbols = [
+      {
+        id: 'src/ports/order-repo.ts::IOrderRepository',
+        filePath: 'src/ports/order-repo.ts',
+        name: 'IOrderRepository',
+        kind: 'interface' as const,
+        signature: 'interface IOrderRepository',
+        startLine: 1,
+        endLine: 5,
+        exported: true,
+      },
+      {
+        id: 'src/repos/prisma-order-repo.ts::PrismaOrderRepository',
+        filePath: 'src/repos/prisma-order-repo.ts',
+        name: 'PrismaOrderRepository',
+        kind: 'class' as const,
+        signature: 'class PrismaOrderRepository',
+        startLine: 1,
+        endLine: 15,
+        exported: true,
+      },
+      {
+        id: 'src/services/order-service.ts::createOrder',
+        filePath: 'src/services/order-service.ts',
+        name: 'createOrder',
+        kind: 'function' as const,
+        signature: 'function createOrder(id: string): Promise<void>',
+        startLine: 1,
+        endLine: 12,
+        exported: true,
+      },
+      {
+        id: 'src/http/order-controller.ts::registerRoutes',
+        filePath: 'src/http/order-controller.ts',
+        name: 'registerRoutes',
+        kind: 'function' as const,
+        signature: 'function registerRoutes(): void',
+        startLine: 1,
+        endLine: 10,
+        exported: true,
+      },
+    ];
+
+    const rawEdges = [
+      {
+        sourceId: 'src/http/order-controller.ts::__module__',
+        targetId: '@/services/order-service',
+        edgeType: 'IMPORTS' as const,
+        weight: 1,
+      },
+      {
+        sourceId: 'src/http/order-controller.ts::registerRoutes',
+        targetId: 'createOrder',
+        edgeType: 'CALLS' as const,
+        weight: 0.8,
+      },
+      {
+        sourceId: 'src/repos/prisma-order-repo.ts::PrismaOrderRepository',
+        targetId: 'IOrderRepository',
+        edgeType: 'IMPLEMENTS' as const,
+        weight: 1,
+      },
+    ];
+
+    const fileMetaMap = new Map<string, FileLinkMetadata>([
+      [
+        'src/http/order-controller.ts',
+        {
+          imports: ['@/services/order-service'],
+          importBindings: [
+            { specifier: '@/services/order-service', importedNames: ['createOrder'] },
+          ],
+          tableHints: [],
+        },
+      ],
+      [
+        'src/repos/prisma-order-repo.ts',
+        {
+          imports: ['../ports/order-repo.js'],
+          importBindings: [
+            { specifier: '../ports/order-repo.js', importedNames: ['IOrderRepository'] },
+          ],
+          tableHints: ['orders'],
+        },
+      ],
+    ]);
+
+    const dbEntities = [
+      {
+        tableName: 'orders',
+        schemaName: 'public',
+        columns: [{ name: 'id', type: 'TEXT', nullable: false, isPrimaryKey: true }],
+        relations: [],
+        mappedSymbolId: 'prisma/schema.prisma::orders',
+      },
+    ];
+
+    const linked = linkCrossFileGraph({
+      files,
+      symbols,
+      rawEdges,
+      dbEntities,
+      fileMetaMap,
+      pathAliases: { '@/*': ['src/*'] },
+    });
+
+    expect(linked).toContainEqual({
+      sourceId: 'src/http/order-controller.ts::registerRoutes',
+      targetId: 'src/services/order-service.ts::createOrder',
+      edgeType: 'IMPORTS',
+      weight: 1,
+    });
+    expect(linked).toContainEqual({
+      sourceId: 'src/http/order-controller.ts::registerRoutes',
+      targetId: 'src/services/order-service.ts::createOrder',
+      edgeType: 'CALLS',
+      weight: 0.8,
+    });
+    expect(linked).toContainEqual({
+      sourceId: 'src/repos/prisma-order-repo.ts::PrismaOrderRepository',
+      targetId: 'src/ports/order-repo.ts::IOrderRepository',
+      edgeType: 'IMPLEMENTS',
+      weight: 1,
+    });
+    expect(linked).toContainEqual({
+      sourceId: 'src/repos/prisma-order-repo.ts::PrismaOrderRepository',
+      targetId: 'prisma/schema.prisma::orders',
+      edgeType: 'USES_TABLE',
+      weight: 0.9,
+    });
+  });
+});
+
+describe('detectMultiCategoryConflicts', () => {
+  it('detects competing patterns weighted by recency and preserves existing human resolutions', () => {
+    const filePatternTags = new Map<string, string[]>([
+      ['src/api/modern-client.ts', ['http:axios']],
+      ['src/api/users-api.ts', ['http:axios']],
+      ['src/legacy/old-fetch.ts', ['http:fetch']],
+      ['src/stores/app-store.ts', ['state:zustand']],
+      ['src/legacy/redux-store.ts', ['state:redux']],
+    ]);
+
+    const recencyScores: Record<string, number> = {
+      'src/api/modern-client.ts': 0.95,
+      'src/api/users-api.ts': 0.9,
+      'src/legacy/old-fetch.ts': 0.15,
+      'src/stores/app-store.ts': 0.92,
+      'src/legacy/redux-store.ts': 0.1,
+    };
+
+    const conflicts = detectMultiCategoryConflicts({
+      filePatternTags,
+      fileRecencyScores: recencyScores,
+      gitConflicts: [],
+      existingConflicts: [
+        {
+          id: 'conflict_api_http_client',
+          category: 'api-style',
+          title: 'Mixed HTTP',
+          description: '',
+          dominantPattern: '',
+          legacyPattern: '',
+          dominantFiles: [],
+          legacyFiles: [],
+          recencyScoreDominant: 0,
+          recencyScoreLegacy: 0,
+          resolution: 'mark_legacy_ignore',
+        },
+      ],
+    });
+
+    const apiConflict = conflicts.find((c) => c.id === 'conflict_api_http_client');
+    expect(apiConflict).toBeDefined();
+    expect(apiConflict?.dominantPattern).toContain('Axios');
+    expect(apiConflict?.legacyFiles).toEqual(['src/legacy/old-fetch.ts']);
+    expect(apiConflict?.resolution).toBe('mark_legacy_ignore');
+
+    const stateConflict = conflicts.find((c) => c.id === 'conflict_state_management');
+    expect(stateConflict).toBeDefined();
+    expect(stateConflict?.dominantPattern).toContain('Zustand');
+    expect(stateConflict?.resolution).toBe('pending');
+  });
+});

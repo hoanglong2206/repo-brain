@@ -3,6 +3,7 @@ import type {
   AstExtractionResult,
   CodeEdge,
   ILanguageExtractor,
+  ImportBinding,
   SymbolKind,
   SymbolNode,
 } from '@repo-brain/core-domain';
@@ -39,21 +40,30 @@ export class TypeScriptLanguageExtractor implements ILanguageExtractor {
     const symbols: SymbolNode[] = [];
     const edges: CodeEdge[] = [];
     const imports: string[] = [];
+    const importBindings: ImportBinding[] = [];
     const fileNodeId = `${normalizedPath}::__module__`;
 
     const masked = maskCommentsAndStrings(content);
     const lines = content.split(/\r?\n/);
     const maskedLines = masked.split(/\r?\n/);
 
-    // 1. Extract static ESM imports (supports multi-line imports)
-    const importRegex = /\bimport\s+(?:type\s+)?(?:[\s\S]*?\bfrom\s+)?['"]([^'"]+)['"]/g;
+    // 1. Extract static ESM imports + bindings (supports multi-line imports)
+    const importRegex = /\bimport\s+(type\s+)?([\s\S]*?)['"]([^'"]+)['"]/g;
     let importMatch: RegExpExecArray | null;
     while ((importMatch = importRegex.exec(content)) !== null) {
-      const spec = importMatch[1];
+      const isTypeOnly = Boolean(importMatch[1]);
+      const clause = (importMatch[2] ?? '').trim();
+      const spec = importMatch[3];
       if (!spec) continue;
       // Verify match starts outside a comment by checking masked text at match index
       if (masked[importMatch.index] !== 'i') continue;
+
       imports.push(spec);
+      importBindings.push({
+        specifier: spec,
+        importedNames: parseImportClause(clause),
+        isTypeOnly,
+      });
       edges.push({
         sourceId: fileNodeId,
         targetId: resolveImportTarget(normalizedPath, spec),
@@ -309,8 +319,115 @@ export class TypeScriptLanguageExtractor implements ILanguageExtractor {
       symbols,
       edges,
       imports,
+      importBindings,
+      tableHints: extractTableHints(content),
+      patternTags: detectTsPatternTags(normalizedPath, content, imports, masked),
     };
   }
+}
+
+function parseImportClause(clause: string): string[] {
+  const names: string[] = [];
+  if (!clause) return names;
+  const withoutFrom = clause.replace(/\bfrom\s*$/, '').trim();
+  if (!withoutFrom) return names;
+
+  const namedMatch = /\{([\s\S]*?)\}/.exec(withoutFrom);
+  if (namedMatch?.[1]) {
+    for (const part of namedMatch[1].split(',')) {
+      const cleaned = part.replace(/^\s*type\s+/, '').trim();
+      if (!cleaned) continue;
+      const aliasParts = cleaned.split(/\s+as\s+/);
+      const localName = (aliasParts[1] ?? aliasParts[0])?.trim();
+      if (localName) names.push(localName);
+      if (aliasParts[0]?.trim() && aliasParts[1]?.trim()) {
+        names.push(aliasParts[0].trim());
+      }
+    }
+  }
+
+  const nsMatch = /\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(withoutFrom);
+  if (nsMatch?.[1]) {
+    names.push(`* as ${nsMatch[1]}`);
+  }
+
+  const defaultCandidate = withoutFrom
+    .replace(/\{[\s\S]*?\}/g, '')
+    .replace(/\*\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*/g, '')
+    .replace(/,/g, '')
+    .trim();
+  if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(defaultCandidate)) {
+    names.push(defaultCandidate);
+  }
+
+  return names;
+}
+
+function extractTableHints(content: string): string[] {
+  const hints = new Set<string>();
+
+  const sqlTableRegex = /\b(?:FROM|INTO|UPDATE)\s+[`"]?([a-zA-Z_][a-zA-Z0-9_]*)[`"]?/gi;
+  let match: RegExpExecArray | null;
+  while ((match = sqlTableRegex.exec(content)) !== null) {
+    if (match[1]) hints.add(match[1]);
+  }
+
+  const prismaRegex = /\bprisma\.([a-zA-Z_][a-zA-Z0-9_]*)\./g;
+  while ((match = prismaRegex.exec(content)) !== null) {
+    if (match[1]) hints.add(match[1]);
+  }
+
+  const drizzleTableRegex = /sqliteTable\s*\(\s*['"]([a-zA-Z_][a-zA-Z0-9_]*)['"]/g;
+  while ((match = drizzleTableRegex.exec(content)) !== null) {
+    if (match[1]) hints.add(match[1]);
+  }
+
+  return [...hints];
+}
+
+function detectTsPatternTags(
+  filePath: string,
+  content: string,
+  imports: string[],
+  masked: string,
+): string[] {
+  const tags = new Set<string>();
+  const lower = filePath.toLowerCase();
+  if (lower.includes('.test.') || lower.includes('.spec.')) {
+    return [];
+  }
+
+  if (imports.some((i) => i === 'axios' || i.includes('/axios'))) {
+    tags.add('http:axios');
+  } else if (/\bfetch\s*\(/.test(masked)) {
+    tags.add('http:fetch');
+  }
+
+  if (imports.some((i) => i === 'zustand' || i.startsWith('zustand/'))) {
+    tags.add('state:zustand');
+  }
+  if (imports.some((i) => i === 'redux' || i === 'react-redux' || i === '@reduxjs/toolkit')) {
+    tags.add('state:redux');
+  }
+
+  if (imports.some((i) => i.startsWith('drizzle-orm') || i === '@prisma/client' || i === 'typeorm')) {
+    tags.add('db:orm');
+  } else if (imports.some((i) => i === 'better-sqlite3' || i === 'pg' || i === 'mysql2')) {
+    tags.add('db:raw-sql');
+  }
+
+  if (lower.endsWith('.tsx') || lower.endsWith('.jsx')) {
+    if (/\bextends\s+(?:React\.)?(?:Pure)?Component\b/.test(content)) {
+      tags.add('ui:react-class');
+    } else if (/\buse(?:State|Effect|Memo|Callback|Query|Mutation)\b/.test(content)) {
+      tags.add('ui:react-hooks');
+    }
+  }
+
+  if (imports.includes('zod')) tags.add('validation:zod');
+  if (imports.some((i) => i === 'yup' || i === 'joi')) tags.add('validation:legacy');
+
+  return [...tags];
 }
 
 function extractCallsFromLine(
@@ -329,13 +446,14 @@ function extractCallsFromLine(
   ) => SymbolNode,
   edges: CodeEdge[],
 ): void {
-  // Route registrations: app.get('/orders', ...), fastify.post('/scan', ...)
+  // Route registrations: app.get('/orders', handlerFn)
   const routeRegex =
-    /([A-Za-z_$][A-Za-z0-9_$.]*)\.(get|post|put|patch|delete|route)\s*\(\s*['"]([^'"]+)['"]/gi;
+    /([A-Za-z_$][A-Za-z0-9_$.]*)\.(get|post|put|patch|delete|route)\s*\(\s*['"]([^'"]+)['"](?:\s*,\s*([A-Za-z_$][A-Za-z0-9_$]*))?/gi;
   let routeMatch: RegExpExecArray | null;
   while ((routeMatch = routeRegex.exec(rawLine)) !== null) {
     const verb = routeMatch[2]?.toUpperCase();
     const routePath = routeMatch[3];
+    const handlerName = routeMatch[4];
     if (!verb || !routePath) continue;
     const routeName = `${verb} ${routePath}`;
     pushSymbol(routeName, 'route', routeName, lineNum, lineNum, true);
@@ -345,17 +463,28 @@ function extractCallsFromLine(
       edgeType: 'EXPOSES_ROUTE',
       weight: 1,
     });
+    if (handlerName && !CONTROL_FLOW_KEYWORDS.has(handlerName)) {
+      edges.push({
+        sourceId: callerId || fileNodeId,
+        targetId: handlerName,
+        edgeType: 'CALLS',
+        weight: 0.9,
+      });
+    }
   }
 
   // General function/method call expressions from maskedLine (avoiding string/comment noise)
-  const callRegex = /\b([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g;
+  const callRegex = /\b((?:[A-Za-z_$][A-Za-z0-9_$]*\.)?[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g;
   let callMatch: RegExpExecArray | null;
   while ((callMatch = callRegex.exec(maskedLine)) !== null) {
-    const callee = callMatch[1];
-    if (!callee || CONTROL_FLOW_KEYWORDS.has(callee)) continue;
+    const rawCallee = callMatch[1];
+    if (!rawCallee) continue;
+    const callee = rawCallee.startsWith('this.') ? rawCallee.slice(5) : rawCallee;
+    const bareName = callee.split('.').pop() ?? callee;
+    if (CONTROL_FLOW_KEYWORDS.has(callee) || CONTROL_FLOW_KEYWORDS.has(bareName)) continue;
     // Skip declaration headers themselves (`function foo(` / `class Foo`)
     const before = maskedLine.slice(0, callMatch.index).trimEnd();
-    if (before.endsWith('function') || before.endsWith('function*')) continue;
+    if (before.endsWith('function') || before.endsWith('function*') || before.endsWith('.')) continue;
 
     edges.push({
       sourceId: callerId || fileNodeId,

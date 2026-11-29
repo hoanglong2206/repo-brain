@@ -8,6 +8,7 @@ export interface IWorkspaceReader {
   listFiles(rootDir: string, excludeDirs: string[]): Promise<WorkspaceFileEntry[]>;
   readFile(rootDir: string, relativePath: string): Promise<string>;
   hashContent(content: string): string;
+  readPathAliases?(rootDir: string): Promise<Record<string, string[]>>;
   detectVerificationProfiles(
     rootDir: string,
   ): Promise<

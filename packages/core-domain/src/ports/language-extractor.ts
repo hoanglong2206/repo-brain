@@ -1,11 +1,21 @@
 import type { CodeEdge, SymbolNode } from '../entities/graph.js';
 
+export interface ImportBinding {
+  specifier: string;
+  importedNames: string[];
+  isTypeOnly?: boolean;
+}
+
 export interface AstExtractionResult {
   language: string;
   roleTag: string;
   symbols: SymbolNode[];
   edges: CodeEdge[];
   imports: string[];
+  importBindings?: ImportBinding[];
+  referencedIdentifiers?: string[];
+  tableHints?: string[];
+  patternTags?: string[];
 }
 
 export interface ILanguageExtractor {
