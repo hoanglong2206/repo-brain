@@ -10,6 +10,8 @@ export interface LlmSynthesisInput {
   symbols: SymbolNode[];
   edges: CodeEdge[];
   dbEntities: DbEntity[];
+  /** Optional list of changed file paths for selective module/domain synthesis. */
+  scopedFilePaths?: string[];
 }
 
 export interface LlmSynthesisResult {

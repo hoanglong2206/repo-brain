@@ -40,12 +40,19 @@ const LlmFlowOutputSchema = z.object({
   ),
 });
 
+export type LlmStructuredPayload = z.infer<typeof LlmFlowOutputSchema>;
+
 export interface LlmSynthesizerConfig {
   provider?: 'openai' | 'anthropic' | 'google';
   model?: string;
   ollamaBaseUrl?: string;
   ollamaModel?: string;
   cacheDirName?: string;
+  /** Optional structured object generator hook for tests without network access. */
+  generateStructuredObject?: (params: {
+    mode: 'ollama-local' | 'cloud';
+    prompt: string;
+  }) => Promise<LlmStructuredPayload>;
 }
 
 interface CacheEntry {
@@ -89,14 +96,22 @@ export class VercelLlmSynthesizer implements ILlmSynthesizer {
     }
 
     const compressedPrompt = buildCompressedPrompt(input);
-    const model = resolveLanguageModel(input.mode, this.config);
-
-    const { object } = await generateObject({
-      model,
-      schema: LlmFlowOutputSchema,
-      prompt: compressedPrompt,
-      temperature: 0.1,
-    });
+    let object: LlmStructuredPayload;
+    if (this.config.generateStructuredObject) {
+      object = await this.config.generateStructuredObject({
+        mode: input.mode,
+        prompt: compressedPrompt,
+      });
+    } else {
+      const model = resolveLanguageModel(input.mode, this.config);
+      const generated = await generateObject({
+        model,
+        schema: LlmFlowOutputSchema,
+        prompt: compressedPrompt,
+        temperature: 0.1,
+      });
+      object = generated.object;
+    }
 
     const synthesized: Omit<LlmSynthesisResult, 'cacheHit' | 'llmInvoked'> = {
       architectureSummary: object.architectureSummary,
@@ -122,10 +137,7 @@ export class VercelLlmSynthesizer implements ILlmSynthesizer {
   }
 }
 
-function resolveLanguageModel(
-  mode: 'ollama-local' | 'cloud',
-  config: LlmSynthesizerConfig,
-) {
+function resolveLanguageModel(mode: 'ollama-local' | 'cloud', config: LlmSynthesizerConfig) {
   if (mode === 'ollama-local') {
     const baseUrl = (
       config.ollamaBaseUrl ??
@@ -136,7 +148,7 @@ function resolveLanguageModel(
       baseURL: `${baseUrl}/v1`,
       apiKey: 'ollama',
     });
-    return ollama(config.ollamaModel ?? process.env.OLLAMA_MODEL ?? 'qwen2.5-coder:14b');
+    return ollama.chat(config.ollamaModel ?? process.env.OLLAMA_MODEL ?? 'qwen2.5-coder:14b');
   }
 
   const provider =
@@ -161,10 +173,11 @@ function resolveLanguageModel(
   return openai(modelName ?? 'gpt-4o-mini');
 }
 
-function computeSignatureDigest(input: LlmSynthesisInput): string {
+export function computeSignatureDigest(input: LlmSynthesisInput): string {
   const payload = JSON.stringify({
     mode: input.mode,
-    files: input.files.map((f) => [f.path, f.contentHash, f.isLegacy]),
+    scopedFilePaths: input.scopedFilePaths ? [...input.scopedFilePaths].sort() : [],
+    files: input.files.filter((f) => !f.isLegacy).map((f) => [f.path, f.contentHash, f.isLegacy]),
     symbols: input.symbols
       .filter((s) => s.exported || s.kind === 'route')
       .map((s) => [s.id, s.signature]),
@@ -173,10 +186,11 @@ function computeSignatureDigest(input: LlmSynthesisInput): string {
   return createHash('sha256').update(payload).digest('hex');
 }
 
-function buildCompressedPrompt(input: LlmSynthesisInput): string {
+export function buildCompressedPrompt(input: LlmSynthesisInput): string {
   const activeFiles = input.files.filter((f) => !f.isLegacy);
+  const activeFileSet = new Set(activeFiles.map((f) => f.path));
   const symbolLines = input.symbols
-    .filter((s) => s.exported || s.kind === 'route')
+    .filter((s) => activeFileSet.has(s.filePath) && (s.exported || s.kind === 'route'))
     .slice(0, 180)
     .map((s) => `${s.filePath} :: [${s.kind}] ${s.signature}`)
     .join('\n');
@@ -188,9 +202,15 @@ function buildCompressedPrompt(input: LlmSynthesisInput): string {
     .map((d) => `${d.tableName}(${d.columns.map((c) => c.name).join(', ')})`)
     .join('\n');
 
+  const scopeHeader =
+    input.scopedFilePaths && input.scopedFilePaths.length > 0
+      ? `Selective synthesis scope: ${input.scopedFilePaths.join(', ')}`
+      : null;
+
   return [
     'You are a Principal Software Architect analyzing compressed codebase signatures.',
     `Active files: ${activeFiles.length}, DB entities: ${input.dbEntities.length}`,
+    ...(scopeHeader ? [scopeHeader] : []),
     '',
     '### Exported Symbols & Routes',
     symbolLines || '(none)',
@@ -311,7 +331,8 @@ export function synthesizeDeterministic(
 
   const domainGlossary: Record<string, string> = {};
   for (const entity of input.dbEntities) {
-    domainGlossary[entity.tableName] = `Database entity (${entity.schemaName}) with ${entity.columns.length} columns.`;
+    domainGlossary[entity.tableName] =
+      `Database entity (${entity.schemaName}) with ${entity.columns.length} columns.`;
   }
 
   const roleSummary = [...filesByRole.entries()]
@@ -360,11 +381,13 @@ function rolePriority(role: string): number {
 }
 
 function slugify(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 48) || 'default';
+  return (
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48) || 'default'
+  );
 }
 
 function capitalize(value: string): string {

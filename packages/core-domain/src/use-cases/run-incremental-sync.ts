@@ -1,4 +1,4 @@
-import type { CodeEdge, SyncState } from '../entities/graph.js';
+import type { CodeEdge, DbEntity, FileNode, SymbolNode, SyncState } from '../entities/graph.js';
 import { domainError, err, ok, type Result } from '../entities/result.js';
 import type { IDbExtractor } from '../ports/db-extractor.js';
 import type { IGitMiner } from '../ports/git-miner.js';
@@ -8,6 +8,120 @@ import type { ILlmSynthesizer, LlmMode } from '../ports/llm-synthesizer.js';
 import type { IWorkspaceReader } from '../ports/workspace-reader.js';
 import { type FileLinkMetadata, linkCrossFileGraph } from './graph-linker.js';
 import { computeSemanticFingerprint, extractSingleFile } from './scan-helpers.js';
+
+function normalizePosixPath(filePath: string): string {
+  return filePath.replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+function stripSymbolOrModuleSuffix(nodeId: string): string | null {
+  if (nodeId.startsWith('db::') || nodeId.startsWith('route::')) {
+    return null;
+  }
+  const idx = nodeId.indexOf('::');
+  const raw = idx >= 0 ? nodeId.slice(0, idx) : nodeId;
+  return raw ? normalizePosixPath(raw) : null;
+}
+
+/** Resolve a coarse module/domain key from a file path for selective re-synthesis. */
+export function resolveModuleDomainKey(filePath: string): string {
+  const norm = normalizePosixPath(filePath);
+  const parts = norm.split('/').filter(Boolean);
+  if ((parts[0] === 'apps' || parts[0] === 'packages') && parts[1]) {
+    if (parts[2] === 'src' && parts[3] && !parts[3].includes('.')) {
+      return `${parts[0]}/${parts[1]}/${parts[3]}`;
+    }
+    return `${parts[0]}/${parts[1]}`;
+  }
+  if (parts[0] === 'src' && parts[1] && !parts[1].includes('.')) {
+    return `src/${parts[1]}`;
+  }
+  if (parts.length > 1) {
+    return parts[0]!;
+  }
+  return '.';
+}
+
+/** Narrow full repository graph down to affected domains + 1-hop graph neighbors. */
+export function selectIncrementalSynthesisScope(params: {
+  affectedPaths: string[];
+  files: FileNode[];
+  symbols: SymbolNode[];
+  edges: CodeEdge[];
+  dbEntities: DbEntity[];
+}): {
+  files: FileNode[];
+  symbols: SymbolNode[];
+  edges: CodeEdge[];
+  dbEntities: DbEntity[];
+  scopedFilePaths: string[];
+} {
+  const affectedNormalized = Array.from(new Set(params.affectedPaths.map(normalizePosixPath)));
+  const scopedFileSet = new Set<string>(affectedNormalized);
+
+  const affectedDomains = new Set<string>();
+  for (const filePath of affectedNormalized) {
+    const domainKey = resolveModuleDomainKey(filePath);
+    if (domainKey !== '.') {
+      affectedDomains.add(domainKey);
+    }
+  }
+
+  for (const file of params.files) {
+    const norm = normalizePosixPath(file.path);
+    const domainKey = resolveModuleDomainKey(norm);
+    if (affectedDomains.has(domainKey)) {
+      scopedFileSet.add(norm);
+    }
+  }
+
+  for (const edge of params.edges) {
+    const srcFile = stripSymbolOrModuleSuffix(edge.sourceId);
+    const tgtFile = stripSymbolOrModuleSuffix(edge.targetId);
+    if (srcFile && scopedFileSet.has(srcFile) && tgtFile) {
+      scopedFileSet.add(tgtFile);
+    } else if (tgtFile && scopedFileSet.has(tgtFile) && srcFile) {
+      scopedFileSet.add(srcFile);
+    }
+  }
+
+  const scopedFiles = params.files.filter((f) => scopedFileSet.has(normalizePosixPath(f.path)));
+  const effectiveFiles = scopedFiles.length > 0 ? scopedFiles : params.files;
+  const effectiveFileSet = new Set(effectiveFiles.map((f) => normalizePosixPath(f.path)));
+
+  const scopedSymbols = params.symbols.filter((s) =>
+    effectiveFileSet.has(normalizePosixPath(s.filePath)),
+  );
+  const scopedSymbolIds = new Set(scopedSymbols.map((s) => s.id));
+
+  const scopedEdges = params.edges.filter((edge) => {
+    const srcFile = stripSymbolOrModuleSuffix(edge.sourceId);
+    const tgtFile = stripSymbolOrModuleSuffix(edge.targetId);
+    return (
+      scopedSymbolIds.has(edge.sourceId) ||
+      scopedSymbolIds.has(edge.targetId) ||
+      (srcFile !== null && effectiveFileSet.has(srcFile)) ||
+      (tgtFile !== null && effectiveFileSet.has(tgtFile))
+    );
+  });
+
+  const referencedDbTargets = new Set(
+    scopedEdges.filter((e) => e.edgeType === 'USES_TABLE').map((e) => e.targetId),
+  );
+  const scopedDbEntities = params.dbEntities.filter(
+    (entity) =>
+      (entity.mappedSymbolId !== null && scopedSymbolIds.has(entity.mappedSymbolId)) ||
+      referencedDbTargets.has(`db::${entity.tableName}`) ||
+      (entity.mappedSymbolId !== null && referencedDbTargets.has(entity.mappedSymbolId)),
+  );
+
+  return {
+    files: effectiveFiles,
+    symbols: scopedSymbols,
+    edges: scopedEdges,
+    dbEntities: scopedDbEntities,
+    scopedFilePaths: affectedNormalized,
+  };
+}
 
 export interface RunIncrementalSyncInput {
   repoId: string;
@@ -207,16 +321,26 @@ export class RunIncrementalSyncUseCase {
       let llmInvoked = false;
 
       if (semanticChangeDetected) {
-        const allFiles = await this.graphRepository.getFiles();
-        const allSymbols = await this.graphRepository.getAllSymbols();
-        const allEdges = await this.graphRepository.getAllEdges();
-        const synthesis = await this.llmSynthesizer.synthesize({
-          projectRoot: input.projectRoot,
-          mode: input.llmMode,
+        const [allFiles, allSymbols, allEdges] = await Promise.all([
+          this.graphRepository.getFiles(),
+          this.graphRepository.getAllSymbols(),
+          this.graphRepository.getAllEdges(),
+        ]);
+        const selectiveScope = selectIncrementalSynthesisScope({
+          affectedPaths: affectedList,
           files: allFiles,
           symbols: allSymbols,
           edges: allEdges,
           dbEntities: afterDbEntities,
+        });
+        const synthesis = await this.llmSynthesizer.synthesize({
+          projectRoot: input.projectRoot,
+          mode: input.llmMode,
+          files: selectiveScope.files,
+          symbols: selectiveScope.symbols,
+          edges: selectiveScope.edges,
+          dbEntities: selectiveScope.dbEntities,
+          scopedFilePaths: selectiveScope.scopedFilePaths,
         });
         llmInvoked = synthesis.llmInvoked;
         if (synthesis.flows.length > 0) {
