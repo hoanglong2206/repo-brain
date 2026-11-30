@@ -16,7 +16,22 @@ export const ScanConfigSchema = z.object({
   hotspotCommitPrefixes: z.array(z.string()).default(['fix:', 'hotfix:']),
   excludeDirs: z
     .array(z.string())
-    .default(['node_modules', '.git', 'dist', 'build', '.turbo', '.repo-brain', 'coverage']),
+    .default([
+      'node_modules',
+      '.git',
+      'dist',
+      'dist-electron',
+      'build',
+      '.turbo',
+      '.repo-brain',
+      'coverage',
+      'target',
+      'vendor',
+      'obj',
+      '__pycache__',
+      '.venv',
+      'venv',
+    ]),
 });
 export type ScanConfig = z.infer<typeof ScanConfigSchema>;
 

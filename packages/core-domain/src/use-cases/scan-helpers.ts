@@ -2,6 +2,23 @@ import type { CodeEdge, DbEntity, FileNode, SymbolNode } from '../entities/graph
 import type { IDbExtractor } from '../ports/db-extractor.js';
 import type { ILanguageExtractor, ImportBinding } from '../ports/language-extractor.js';
 
+export const DEFAULT_EXCLUDE_DIRS = [
+  'node_modules',
+  '.git',
+  'dist',
+  'dist-electron',
+  'build',
+  '.turbo',
+  '.repo-brain',
+  'coverage',
+  'target',
+  'vendor',
+  'obj',
+  '__pycache__',
+  '.venv',
+  'venv',
+];
+
 export interface FileExtractionBundle {
   fileNode: FileNode;
   symbols: SymbolNode[];
@@ -121,6 +138,20 @@ function detectFallbackLanguage(filePath: string): string {
     return 'javascript';
   }
   if (lower.endsWith('.java')) return 'java';
+  if (lower.endsWith('.py')) return 'python';
+  if (lower.endsWith('.go')) return 'go';
+  if (lower.endsWith('.rs')) return 'rust';
+  if (lower.endsWith('.cs')) return 'csharp';
+  if (lower.endsWith('.c')) return 'c';
+  if (lower.endsWith('.h')) return 'c/c++';
+  if (lower.endsWith('.cc') || lower.endsWith('.cpp') || lower.endsWith('.hpp')) return 'c++';
+  if (lower.endsWith('.php')) return 'php';
+  if (lower.endsWith('.rb')) return 'ruby';
+  if (lower.endsWith('.kt') || lower.endsWith('.kts')) return 'kotlin';
+  if (lower.endsWith('.swift')) return 'swift';
+  if (lower.endsWith('.scala')) return 'scala';
+  if (lower.endsWith('.dart')) return 'dart';
+  if (lower.endsWith('.ex') || lower.endsWith('.exs')) return 'elixir';
   if (lower.endsWith('.prisma')) return 'prisma';
   if (lower.endsWith('.sql')) return 'sql';
   if (lower.endsWith('.json')) return 'json';

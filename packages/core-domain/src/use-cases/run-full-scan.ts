@@ -6,6 +6,7 @@ import type {
   SymbolNode,
   SyncState,
 } from '../entities/graph.js';
+import type { TechnologyProfile } from '../entities/technology-profile.js';
 import type {
   BusinessFlow,
   ExemplarItem,
@@ -19,12 +20,14 @@ import type { IGitMiner } from '../ports/git-miner.js';
 import type { IGraphRepository } from '../ports/graph-repository.js';
 import type { ILanguageExtractor } from '../ports/language-extractor.js';
 import type { ILlmSynthesizer, LlmMode } from '../ports/llm-synthesizer.js';
+import type { IProjectProfiler } from '../ports/project-profiler.js';
 import type { IWorkspaceReader } from '../ports/workspace-reader.js';
 import { detectMultiCategoryConflicts } from './conflict-detector.js';
 import { type FileLinkMetadata, linkCrossFileGraph } from './graph-linker.js';
-import { extractSingleFile } from './scan-helpers.js';
+import { DEFAULT_EXCLUDE_DIRS, extractSingleFile } from './scan-helpers.js';
 
-export type ScanPhase = 'walking' | 'ast' | 'db' | 'git' | 'storage' | 'llm' | 'completed';
+export type ScanPhase =
+  'walking' | 'technology' | 'ast' | 'db' | 'git' | 'storage' | 'llm' | 'completed';
 
 export interface ScanProgressEvent {
   phase: ScanPhase;
@@ -59,23 +62,13 @@ export interface RunFullScanOutput {
   verificationProfiles: VerificationProfileItem[];
   architectureSummary: string;
   domainGlossary: Record<string, string>;
+  technologyProfile: TechnologyProfile;
   flows: BusinessFlow[];
   syncState: SyncState;
   llmInvoked: boolean;
   cacheHit: boolean;
   durationMs: number;
 }
-
-const DEFAULT_EXCLUDE_DIRS = [
-  'node_modules',
-  '.git',
-  'dist',
-  'dist-electron',
-  'build',
-  '.turbo',
-  '.repo-brain',
-  'coverage',
-];
 
 export class RunFullScanUseCase {
   constructor(
@@ -85,6 +78,7 @@ export class RunFullScanUseCase {
     private readonly dbExtractors: IDbExtractor[],
     private readonly gitMiner: IGitMiner,
     private readonly llmSynthesizer: ILlmSynthesizer,
+    private readonly projectProfiler: IProjectProfiler,
   ) {}
 
   async execute(input: RunFullScanInput): Promise<Result<RunFullScanOutput>> {
@@ -115,6 +109,12 @@ export class RunFullScanUseCase {
       const entries = await this.workspaceReader.listFiles(input.projectRoot, excludeDirs);
       const relativePaths = entries.map((e) => e.relativePath);
       const totalFiles = entries.length;
+
+      emit('technology', 10, 'Detecting languages and project technologies...', 0, totalFiles);
+      const technologyProfile = await this.projectProfiler.analyzeProject(
+        input.projectRoot,
+        excludeDirs,
+      );
 
       emit('git', 15, 'Mining Git history (Recency, Co-change, Hotspots)...', 0, totalFiles);
       const gitResult = await this.gitMiner.mineRepository(input.projectRoot, relativePaths, {
@@ -224,6 +224,7 @@ export class RunFullScanUseCase {
       });
 
       await this.graphRepository.upsertBusinessFlows(synthesis.flows);
+      await this.graphRepository.saveTechnologyProfile(technologyProfile);
 
       const syncState: SyncState = {
         repoId: input.repoId,
@@ -254,6 +255,7 @@ export class RunFullScanUseCase {
         verificationProfiles,
         architectureSummary: synthesis.architectureSummary,
         domainGlossary: synthesis.domainGlossary,
+        technologyProfile,
         flows: synthesis.flows,
         syncState,
         llmInvoked: synthesis.llmInvoked,

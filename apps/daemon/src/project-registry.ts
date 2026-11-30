@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { createDefaultLanguageRegistry } from '@repo-brain/analyzer-ast';
 import { DbSchemaExtractor } from '@repo-brain/analyzer-db';
 import { GitIntelligenceMiner } from '@repo-brain/analyzer-git';
+import { ProjectProfiler } from '@repo-brain/analyzer-project';
 import { SharedContextCompiler } from '@repo-brain/context-compiler';
 import {
   CompileContextPackUseCase,
@@ -102,6 +103,7 @@ export class ProjectRegistry {
     const languageRegistry = createDefaultLanguageRegistry();
     const dbExtractor = new DbSchemaExtractor();
     const gitMiner = new GitIntelligenceMiner();
+    const projectProfiler = new ProjectProfiler();
     const llmSynthesizer = new VercelLlmSynthesizer();
     const contextCompiler = new SharedContextCompiler();
 
@@ -118,6 +120,7 @@ export class ProjectRegistry {
         [dbExtractor],
         gitMiner,
         llmSynthesizer,
+        projectProfiler,
       ),
       runIncrementalSync: new RunIncrementalSyncUseCase(
         workspaceReader,
@@ -126,6 +129,7 @@ export class ProjectRegistry {
         [dbExtractor],
         gitMiner,
         llmSynthesizer,
+        projectProfiler,
       ),
       queryImpactSubgraph: new QueryImpactSubgraphUseCase(repository),
       compileContextPack: new CompileContextPackUseCase(repository, contextCompiler),

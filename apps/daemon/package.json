@@ -27,6 +27,7 @@
     "@repo-brain/analyzer-ast": "workspace:*",
     "@repo-brain/analyzer-db": "workspace:*",
     "@repo-brain/analyzer-git": "workspace:*",
+    "@repo-brain/analyzer-project": "workspace:*",
     "@repo-brain/context-compiler": "workspace:*",
     "@repo-brain/contracts": "workspace:*",
     "@repo-brain/core-domain": "workspace:*",

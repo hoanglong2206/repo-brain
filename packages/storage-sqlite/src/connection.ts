@@ -123,6 +123,11 @@ CREATE TABLE IF NOT EXISTS conflicts (
   resolution TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS technology_profile (
+  key TEXT PRIMARY KEY,
+  profile_json TEXT NOT NULL
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts USING fts5(
   symbol_id UNINDEXED,
   file_path,

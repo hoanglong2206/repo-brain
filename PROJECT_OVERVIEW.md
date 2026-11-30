@@ -78,6 +78,7 @@ Target Repo
    │
    ├─[Pha 1: Deterministic 100%, không LLM]──────────────────────────────────┐
    │   ├── File Walker + SHA-256 hash                                        │
+   │   ├── Technology Profiler (extensions + manifests) → Project Profile   │
    │   ├── AST Extractor (TS/JS, Java plugin registry) → Symbols & Edges     │
    │   ├── DB Extractor (Prisma / SQL CREATE TABLE)    → DbEntities          │
    │   └── Git Intelligence Miner (git log stream)                           │
@@ -88,6 +89,7 @@ Target Repo
    │                                                                         v
    │                                                SQLite (graph.sqlite + symbols_fts)
    │                                                                         │
+   │   └── Technology Profile được lưu cục bộ và hiển thị trên Scan Dashboard
    └─[Pha 2: LLM Synthesis (tùy mode, qua hash cache)]──────────────────────┘
        ├── Nén chữ ký hàm + cạnh đồ thị (không gửi tràn lan raw code)
        ├── Zod Structured Output → BusinessFlows (UI → API → Service → DB)
@@ -127,6 +129,7 @@ Developer git commit/merge
    Daemon: RunIncrementalSyncUseCase
       ├── Chạy git diff --name-status <last_indexed_sha> HEAD
       ├── Chỉ re-parse các file Added / Modified / Deleted (1–3 giây)
+      ├── Refresh Technology Profile để cập nhật ngôn ngữ và manifest
       └── [Semantic Trigger Gate]
              ├── Diff KHÔNG đổi exported signature, route hoặc DB schema → DỪNG (0 LLM call)
              └── Diff CÓ đổi public contract / route / DB schema        → Re-synthesize module liên quan

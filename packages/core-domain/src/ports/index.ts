@@ -5,3 +5,4 @@ export * from './git-miner.js';
 export * from './llm-synthesizer.js';
 export * from './context-compiler.js';
 export * from './workspace-reader.js';
+export * from './project-profiler.js';

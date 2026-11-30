@@ -18,6 +18,7 @@ import type {
   SymbolKind,
   SymbolNode,
   SyncState,
+  TechnologyProfile,
   BusinessFlow,
 } from '@repo-brain/core-domain';
 import { createSqliteConnection, type SqliteConnection } from './connection.js';
@@ -31,6 +32,7 @@ import {
   learnedRulesTable,
   symbolsTable,
   syncStateTable,
+  technologyProfileTable,
 } from './schema.js';
 
 export class SqliteGraphRepository implements IGraphRepository {
@@ -757,6 +759,26 @@ export class SqliteGraphRepository implements IGraphRepository {
       .run();
   }
 
+  async getTechnologyProfile(): Promise<TechnologyProfile | null> {
+    const row = this.conn.db
+      .select()
+      .from(technologyProfileTable)
+      .where(eq(technologyProfileTable.key, 'latest'))
+      .get();
+    return row ? (JSON.parse(row.profileJson) as TechnologyProfile) : null;
+  }
+
+  async saveTechnologyProfile(profile: TechnologyProfile): Promise<void> {
+    this.conn.db
+      .insert(technologyProfileTable)
+      .values({ key: 'latest', profileJson: JSON.stringify(profile) })
+      .onConflictDoUpdate({
+        target: technologyProfileTable.key,
+        set: { profileJson: JSON.stringify(profile) },
+      })
+      .run();
+  }
+
   async clearAll(): Promise<void> {
     const runTx = this.conn.raw.transaction(() => {
       this.conn.raw.exec(`
@@ -767,6 +789,7 @@ export class SqliteGraphRepository implements IGraphRepository {
         DELETE FROM co_changes;
         DELETE FROM business_flows;
         DELETE FROM conflicts;
+        DELETE FROM technology_profile;
         DELETE FROM files;
       `);
     });

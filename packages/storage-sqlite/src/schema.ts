@@ -95,6 +95,11 @@ export const conflictsTable = sqliteTable('conflicts', {
   resolution: text('resolution').notNull(),
 });
 
+export const technologyProfileTable = sqliteTable('technology_profile', {
+  key: text('key').primaryKey(),
+  profileJson: text('profile_json').notNull(),
+});
+
 export const schema = {
   filesTable,
   symbolsTable,
@@ -105,4 +110,5 @@ export const schema = {
   learnedRulesTable,
   syncStateTable,
   conflictsTable,
+  technologyProfileTable,
 };

@@ -2,6 +2,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { createDefaultLanguageRegistry } from '@repo-brain/analyzer-ast';
 import { DbSchemaExtractor } from '@repo-brain/analyzer-db';
 import { GitIntelligenceMiner } from '@repo-brain/analyzer-git';
+import { ProjectProfiler } from '@repo-brain/analyzer-project';
 import {
   RunFullScanUseCase,
   type LlmMode,
@@ -38,6 +39,7 @@ async function run(): Promise<void> {
       [new DbSchemaExtractor()],
       new GitIntelligenceMiner(),
       new VercelLlmSynthesizer(),
+      new ProjectProfiler(),
     );
 
     const result = await useCase.execute({

@@ -6,6 +6,7 @@ import { IntegrationPanelCard } from './components/integration-panel/Integration
 import { ProjectMetricsGrid } from './components/project-list/ProjectMetricsGrid';
 import { RegisteredProjectsCard } from './components/project-list/RegisteredProjectsCard';
 import { ScanControlsCard } from './components/scan-controls/ScanControlsCard';
+import { TechnologyProfileCard } from './components/technology-profile/TechnologyProfileCard';
 import { useScanDashboard } from './hooks/use-scan-dashboard';
 
 export function ScanDashboard() {
@@ -78,7 +79,12 @@ export function ScanDashboard() {
         onStartScan={() => scanMutation.mutate()}
       />
 
-      {activeProject ? <ProjectMetricsGrid project={activeProject} /> : null}
+      {activeProject ? (
+        <>
+          <ProjectMetricsGrid project={activeProject} />
+          <TechnologyProfileCard profile={activeProject.technologyProfile} />
+        </>
+      ) : null}
 
       <RegisteredProjectsCard
         projects={projects}

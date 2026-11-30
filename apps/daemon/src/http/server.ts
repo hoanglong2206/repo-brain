@@ -485,6 +485,7 @@ async function buildProjectSummary(project: ManagedProject) {
     project.repository.getStats(),
     project.repository.getSyncState(project.id),
   ]);
+  const technologyProfile = await project.repository.getTechnologyProfile();
 
   return ProjectSummaryDtoSchema.parse({
     id: project.id,
@@ -496,6 +497,7 @@ async function buildProjectSummary(project: ManagedProject) {
     flowsCount: stats.flowsCount,
     pendingConflictsCount: stats.pendingConflictsCount,
     syncState,
+    technologyProfile,
     compiledAt: project.metadata.compiledAt,
   });
 }

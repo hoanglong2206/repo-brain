@@ -18,6 +18,24 @@ const ALLOWED_EXTENSIONS = new Set([
   '.mjs',
   '.cjs',
   '.java',
+  '.py',
+  '.go',
+  '.rs',
+  '.cs',
+  '.c',
+  '.h',
+  '.cc',
+  '.cpp',
+  '.hpp',
+  '.php',
+  '.rb',
+  '.kt',
+  '.kts',
+  '.swift',
+  '.scala',
+  '.dart',
+  '.ex',
+  '.exs',
   '.prisma',
   '.sql',
 ]);
@@ -82,9 +100,7 @@ export class NodeWorkspaceReader implements IWorkspaceReader {
     const parseTsconfigPaths = async (tsconfigDir: string, fileName: string): Promise<void> => {
       try {
         const raw = await readFile(join(tsconfigDir, fileName), 'utf8');
-        const stripped = raw
-          .replace(/\/\*[\s\S]*?\*\//g, '')
-          .replace(/^\s*\/\/.*$/gm, '');
+        const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
         const parsed = JSON.parse(stripped) as {
           compilerOptions?: { baseUrl?: string; paths?: Record<string, string[]> };
         };

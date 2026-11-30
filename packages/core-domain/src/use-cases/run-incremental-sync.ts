@@ -5,9 +5,14 @@ import type { IGitMiner } from '../ports/git-miner.js';
 import type { IGraphRepository } from '../ports/graph-repository.js';
 import type { ILanguageExtractor } from '../ports/language-extractor.js';
 import type { ILlmSynthesizer, LlmMode } from '../ports/llm-synthesizer.js';
+import type { IProjectProfiler } from '../ports/project-profiler.js';
 import type { IWorkspaceReader } from '../ports/workspace-reader.js';
 import { type FileLinkMetadata, linkCrossFileGraph } from './graph-linker.js';
-import { computeSemanticFingerprint, extractSingleFile } from './scan-helpers.js';
+import {
+  DEFAULT_EXCLUDE_DIRS,
+  computeSemanticFingerprint,
+  extractSingleFile,
+} from './scan-helpers.js';
 
 function normalizePosixPath(filePath: string): string {
   return filePath.replace(/\\/g, '/').replace(/^\.\//, '');
@@ -149,6 +154,7 @@ export class RunIncrementalSyncUseCase {
     private readonly dbExtractors: IDbExtractor[],
     private readonly gitMiner: IGitMiner,
     private readonly llmSynthesizer: ILlmSynthesizer,
+    private readonly projectProfiler: IProjectProfiler,
   ) {}
 
   async execute(input: RunIncrementalSyncInput): Promise<Result<RunIncrementalSyncOutput>> {
@@ -354,6 +360,11 @@ export class RunIncrementalSyncUseCase {
         lastIndexedSha: diff.headSha,
         lastSyncedAt: new Date().toISOString(),
       };
+      const technologyProfile = await this.projectProfiler.analyzeProject(
+        input.projectRoot,
+        DEFAULT_EXCLUDE_DIRS,
+      );
+      await this.graphRepository.saveTechnologyProfile(technologyProfile);
       await this.graphRepository.saveSyncState(updatedState);
 
       return ok({

@@ -15,6 +15,7 @@ Các AI Agent thực thi task (App 2) thường gặp 4 vấn đề chí mạng 
 
 `repo-brain` giải quyết triệt để qua **4 chu kỳ khép kín**:
 - **Deterministic First → LLM Synthesis:** Phân tích chính xác 100% bằng AST (Tree-sitter/TS), DB Schema và Git Mining trước khi tổng hợp luồng nghiệp vụ.
+- **Technology Profile:** Full Scan nhận diện ngôn ngữ từ phần mở rộng và framework/build tool/package manager/database từ manifest; kết quả có evidence path, phân biệt ngôn ngữ mới chỉ được nhận diện với ngôn ngữ đã có AST extractor.
 - **Human-in-the-Loop (HITL):** Developer duyệt quy chuẩn, đánh dấu `legacy_ignore`, chỉnh sửa sơ đồ luồng nghiệp vụ và mô phỏng vùng ảnh hưởng trên Desktop App trước khi khóa Context Pack.
 - **Incremental Sync & Semantic Trigger:** Git Hooks + Thin CLI đồng bộ gia tăng theo `git diff` trong 1–3 giây; chỉ gọi LLM khi thay đổi chữ ký public API, route hoặc DB schema.
 - **MCP + Token Budget Guard + Closed-Loop Learning:** Phục vụ truy vấn đồ thị ảnh hưởng theo ngưỡng `maxTokens` (mặc định `6.000` tokens) và nhận góp ý PR review về hàng đợi duyệt `LEARNED_RULES.md`.
@@ -34,6 +35,7 @@ Các AI Agent thực thi task (App 2) thường gặp 4 vấn đề chí mạng 
   - `TypeScript / JavaScript` (React, Next.js, NestJS)
   - `Java` (Spring) — mở rộng qua plugin `ILanguageExtractor`
   - DB Schema: `Prisma` (`.prisma`) và `SQL Migrations` (`.sql`)
+  - Technology Profile hiện nhận diện thêm một số ngôn ngữ phổ biến (Python, Go, Rust, C#, PHP, Ruby, Kotlin, Swift, Scala, Dart, Elixir) mà chưa khẳng định đã có AST extraction.
 - **3 chế độ LLM linh hoạt:** `deterministic-only` (không gửi dữ liệu ra ngoài), `ollama-local` (LLM cục bộ), `cloud` (OpenAI / Anthropic / Google qua Vercel AI SDK).
 
 ---

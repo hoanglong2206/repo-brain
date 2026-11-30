@@ -10,6 +10,7 @@ import type {
   SyncState,
 } from '../entities/graph.js';
 import type { BusinessFlow, LearnedRule, LearnedRuleStatus } from '../entities/knowledge.js';
+import type { TechnologyProfile } from '../entities/technology-profile.js';
 
 export interface SubgraphTraversalResult {
   symbols: SymbolNode[];
@@ -69,6 +70,9 @@ export interface IGraphRepository {
 
   getSyncState(repoId: string): Promise<SyncState | null>;
   saveSyncState(state: SyncState): Promise<void>;
+
+  getTechnologyProfile(): Promise<TechnologyProfile | null>;
+  saveTechnologyProfile(profile: TechnologyProfile): Promise<void>;
 
   clearAll(): Promise<void>;
   getStats(): Promise<RepoStats>;

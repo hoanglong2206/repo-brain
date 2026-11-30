@@ -12,6 +12,7 @@ import type {
   RepoStats,
   SymbolNode,
   SyncState,
+  TechnologyProfile,
 } from '../../entities/index.js';
 import type { IGraphRepository, SubgraphTraversalResult } from '../../ports/index.js';
 import { QueryImpactSubgraphUseCase } from '../query-impact-subgraph.js';
@@ -137,6 +138,10 @@ class InMemoryGraphRepository implements IGraphRepository {
     return null;
   }
   async saveSyncState(): Promise<void> {}
+  async getTechnologyProfile(): Promise<TechnologyProfile | null> {
+    return null;
+  }
+  async saveTechnologyProfile(): Promise<void> {}
   async clearAll(): Promise<void> {}
   async getStats(): Promise<RepoStats> {
     return {

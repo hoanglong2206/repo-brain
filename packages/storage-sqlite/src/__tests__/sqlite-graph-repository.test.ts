@@ -188,4 +188,29 @@ describe('SqliteGraphRepository', () => {
     expect(strongCoChanges).toHaveLength(1);
     expect(strongCoChanges[0]?.fileB).toBe('src/tests/order-service.test.ts');
   });
+
+  it('persists the latest technology profile and removes it when clearing the scan index', async () => {
+    const profile = {
+      detectedAt: '2026-11-30T00:00:00.000Z',
+      sourceFilesCount: 2,
+      parserSupportedFilesCount: 1,
+      findings: [
+        {
+          category: 'language' as const,
+          name: 'TypeScript',
+          confidence: 0.99,
+          evidencePaths: ['src/main.ts'],
+          fileCount: 2,
+          parserSupported: true,
+        },
+      ],
+      warnings: [],
+    };
+
+    await repo.saveTechnologyProfile(profile);
+    expect(await repo.getTechnologyProfile()).toEqual(profile);
+
+    await repo.clearAll();
+    expect(await repo.getTechnologyProfile()).toBeNull();
+  });
 });

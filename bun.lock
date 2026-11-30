@@ -42,6 +42,7 @@
         "@repo-brain/analyzer-ast": "workspace:*",
         "@repo-brain/analyzer-db": "workspace:*",
         "@repo-brain/analyzer-git": "workspace:*",
+        "@repo-brain/analyzer-project": "workspace:*",
         "@repo-brain/context-compiler": "workspace:*",
         "@repo-brain/contracts": "workspace:*",
         "@repo-brain/core-domain": "workspace:*",
@@ -113,6 +114,16 @@
       "dependencies": {
         "@repo-brain/core-domain": "workspace:*",
         "simple-git": "^4.1.0",
+      },
+      "devDependencies": {
+        "typescript": "^6.0.3",
+      },
+    },
+    "packages/analyzer-project": {
+      "name": "@repo-brain/analyzer-project",
+      "version": "0.1.0",
+      "dependencies": {
+        "@repo-brain/core-domain": "workspace:*",
       },
       "devDependencies": {
         "typescript": "^6.0.3",
@@ -439,6 +450,8 @@
     "@repo-brain/analyzer-db": ["@repo-brain/analyzer-db@workspace:packages/analyzer-db"],
 
     "@repo-brain/analyzer-git": ["@repo-brain/analyzer-git@workspace:packages/analyzer-git"],
+
+    "@repo-brain/analyzer-project": ["@repo-brain/analyzer-project@workspace:packages/analyzer-project"],
 
     "@repo-brain/cli": ["@repo-brain/cli@workspace:apps/cli"],
 

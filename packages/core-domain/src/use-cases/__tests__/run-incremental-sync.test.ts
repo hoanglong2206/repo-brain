@@ -10,6 +10,7 @@ import type {
   RepoStats,
   SymbolNode,
   SyncState,
+  TechnologyProfile,
 } from '../../entities/index.js';
 import type {
   AstExtractionResult,
@@ -18,6 +19,7 @@ import type {
   IGraphRepository,
   ILanguageExtractor,
   ILlmSynthesizer,
+  IProjectProfiler,
   IWorkspaceReader,
   LlmSynthesisInput,
   LlmSynthesisResult,
@@ -52,6 +54,7 @@ class InMemorySyncRepository implements IGraphRepository {
   dbEntities: DbEntity[] = [];
   flows: BusinessFlow[] = [];
   syncState: SyncState | null = null;
+  technologyProfile: TechnologyProfile | null = null;
 
   async upsertFiles(files: FileNode[]): Promise<void> {
     for (const file of files) {
@@ -137,6 +140,12 @@ class InMemorySyncRepository implements IGraphRepository {
   async saveSyncState(state: SyncState): Promise<void> {
     this.syncState = state;
   }
+  async getTechnologyProfile(): Promise<TechnologyProfile | null> {
+    return this.technologyProfile;
+  }
+  async saveTechnologyProfile(profile: TechnologyProfile): Promise<void> {
+    this.technologyProfile = profile;
+  }
   async clearAll(): Promise<void> {}
   async getStats(): Promise<RepoStats> {
     return {
@@ -215,6 +224,26 @@ describe('RunIncrementalSyncUseCase', () => {
       },
       async getDiffSince() {
         return { currentBranch: 'main', headSha: 'sha_2', entries: diffEntries };
+      },
+    };
+    const projectProfiler: IProjectProfiler = {
+      async analyzeProject() {
+        return {
+          detectedAt: '2026-11-30T00:00:00.000Z',
+          sourceFilesCount: 1,
+          parserSupportedFilesCount: 1,
+          findings: [
+            {
+              category: 'language',
+              name: 'TypeScript',
+              confidence: 0.99,
+              evidencePaths: ['src/orders/order-service.ts'],
+              fileCount: 1,
+              parserSupported: true,
+            },
+          ],
+          warnings: [],
+        };
       },
     };
 
@@ -304,13 +333,14 @@ describe('RunIncrementalSyncUseCase', () => {
       [],
       gitMiner,
       llm,
+      projectProfiler,
     );
 
     return { workspaceReader, repo, calls, useCase };
   };
 
   it('skips LLM synthesis when only private body or comments changed', async () => {
-    const { workspaceReader, calls, useCase } = setup([
+    const { workspaceReader, repo, calls, useCase } = setup([
       { status: 'modified', filePath: 'src/orders/order-service.ts' },
     ]);
     workspaceReader.files.set(
@@ -330,6 +360,7 @@ describe('RunIncrementalSyncUseCase', () => {
       expect(res.value.llmInvoked).toBe(false);
     }
     expect(calls).toHaveLength(0);
+    expect(repo.technologyProfile?.findings[0]?.name).toBe('TypeScript');
   });
 
   it('selectively sends only changed domain and 1-hop neighbors when semantic signature changes', async () => {
