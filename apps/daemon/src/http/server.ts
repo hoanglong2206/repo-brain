@@ -22,7 +22,7 @@ import {
   ValidatePathRequestSchema,
   ValidatePathResponseDtoSchema,
 } from '@repo-brain/contracts';
-import { ProjectInsightBuilder } from '@repo-brain/analyzer-project';
+import { DependencyInventoryAnalyzer, ProjectInsightBuilder } from '@repo-brain/analyzer-project';
 import { z } from 'zod';
 import {
   getProjectIntegrationStatus,
@@ -48,6 +48,7 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
   const wsHub = new WsProgressHub();
   const workerPool = new ScanWorkerPool();
   const projectInsightBuilder = new ProjectInsightBuilder();
+  const dependencyInventoryAnalyzer = new DependencyInventoryAnalyzer();
 
   await app.register(cors, { origin: true });
   await app.register(websocket);
@@ -90,9 +91,10 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     const project = registry.getProjectById(req.params.id);
     if (!project) return reply.status(404).send({ error: 'Project not found' });
 
-    const [summary, files] = await Promise.all([
+    const [summary, files, dependencyInventory] = await Promise.all([
       buildProjectSummary(project),
       project.repository.getFiles(),
+      dependencyInventoryAnalyzer.analyzeProject(project.rootPath),
     ]);
     const directoryMap = project.directoryMapBuilder.build(files);
     const directoryMapDto = DirectoryMapDtoSchema.parse({
@@ -105,6 +107,7 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
       domainGlossary: project.metadata.domainGlossary,
       businessFlowsCount: summary.flowsCount,
       verificationProfiles: project.metadata.verificationProfiles,
+      dependencyInventory,
     });
 
     return ProjectOverviewDtoSchema.parse({
@@ -112,6 +115,7 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
       architectureSummary: project.metadata.architectureSummary ?? null,
       domainGlossary: project.metadata.domainGlossary,
       directoryMap: directoryMapDto,
+      dependencyInventory,
       insights,
     });
   });

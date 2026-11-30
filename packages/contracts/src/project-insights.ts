@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const ProjectInsightCategorySchema = z.enum([
   'analysis-coverage',
+  'dependency-health',
   'documentation',
   'structure',
   'verification',

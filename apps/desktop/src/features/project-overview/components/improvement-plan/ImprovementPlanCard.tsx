@@ -8,6 +8,7 @@ import { Badge, Card, CardContent, CardHeader, CardTitle, Select } from '@/compo
 
 const CATEGORY_LABELS: Record<ProjectInsightCategory, string> = {
   'analysis-coverage': 'Analysis coverage',
+  'dependency-health': 'Dependency health',
   documentation: 'Documentation',
   structure: 'Structure',
   verification: 'Verification',

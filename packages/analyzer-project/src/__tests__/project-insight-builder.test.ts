@@ -62,6 +62,32 @@ describe('ProjectInsightBuilder', () => {
           commands: {},
         },
       ],
+      dependencyInventory: {
+        manifestCount: 2,
+        dependencyCount: 2,
+        dependencies: [
+          {
+            name: 'react',
+            declaredVersion: '^18.2.0',
+            dependencyType: 'dependencies',
+            manifestPath: 'package.json',
+            workspaceName: 'root',
+            specKind: 'semver',
+          },
+          {
+            name: 'react',
+            declaredVersion: '^19.0.0',
+            dependencyType: 'dependencies',
+            manifestPath: 'apps/web/package.json',
+            workspaceName: 'web',
+            specKind: 'semver',
+          },
+        ],
+        packageManagers: ['npm'],
+        lockfiles: ['package-lock.json'],
+        warnings: [],
+        truncated: false,
+      },
     };
 
     const insights = builder.build(input);
@@ -85,6 +111,11 @@ describe('ProjectInsightBuilder', () => {
       category: 'documentation',
       evidencePaths: [],
       confidence: 1,
+    });
+    expect(byId.get('dependency-range-mismatch:react')).toMatchObject({
+      category: 'dependency-health',
+      evidencePaths: ['apps/web/package.json', 'package.json'],
+      confidence: 0.9,
     });
   });
 

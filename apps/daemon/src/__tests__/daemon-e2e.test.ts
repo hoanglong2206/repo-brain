@@ -37,6 +37,7 @@ describe('Daemon End-to-End Pipeline', () => {
       join(repoRoot, 'package.json'),
       JSON.stringify({
         name: 'e2e-sample',
+        dependencies: { react: '^19.0.0' },
         scripts: { lint: 'eslint .', typecheck: 'tsc --noEmit', test: 'vitest run' },
       }),
       'utf8',
@@ -144,6 +145,18 @@ public class OrderController {
         name: scanBody.project.name,
         domainGlossary: expect.any(Object),
         directoryMap: expect.objectContaining({ projectId }),
+        dependencyInventory: expect.objectContaining({
+          manifestCount: expect.any(Number),
+          dependencyCount: expect.any(Number),
+          dependencies: expect.arrayContaining([
+            expect.objectContaining({
+              name: 'react',
+              declaredVersion: '^19.0.0',
+              manifestPath: 'package.json',
+              specKind: 'semver',
+            }),
+          ]),
+        }),
         insights: expect.any(Array),
       });
       expect(overviewRes.json()).toHaveProperty('architectureSummary');

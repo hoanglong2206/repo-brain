@@ -81,6 +81,7 @@ Target Repo
    ├─[Pha 1: Deterministic 100%, không LLM]──────────────────────────────────┐
    │   ├── File Walker + SHA-256 hash                                        │
    │   ├── Technology Profiler (extensions + manifests) → Project Profile   │
+   │   ├── Dependency Inventory (package.json + lockfile presence)           │
    │   ├── AST Extractor (TS/JS, Java plugin registry) → Symbols & Edges     │
    │   ├── DB Extractor (Prisma / SQL CREATE TABLE)    → DbEntities          │
    │   ├── Directory Map Builder (indexed paths) → Folder purpose & evidence│
@@ -92,7 +93,7 @@ Target Repo
    │                                                                         v
    │                                                SQLite (graph.sqlite + symbols_fts)
    │                                                                         │
-   │   └── Profile/Directory Map hiển thị ở Project Overview; map được dựng từ file index
+   │   └── Profile/Directory Map/Dependency Inventory hiển thị ở Project Overview
    └─[Pha 2: LLM Synthesis (tùy mode, qua hash cache)]──────────────────────┘
        ├── Nén chữ ký hàm + cạnh đồ thị (không gửi tràn lan raw code)
        ├── Zod Structured Output → BusinessFlows (UI → API → Service → DB)
@@ -113,8 +114,11 @@ Developer trên Desktop UI
 
 Project Overview lấy technology profile và metrics từ project summary, directory map từ các file đã index,
 architecture summary/domain glossary từ metadata scan hiện có hoặc `PLAYBOOK.md` đã biên dịch,
-cùng Improvement Plan có bằng chứng về coverage, cấu trúc, tài liệu và verification.
-Improvement Plan được tạo deterministic từ dữ liệu đã index, không khởi chạy LLM synthesis mới;
+cùng inventory dependency tĩnh từ các `package.json` và Improvement Plan có bằng chứng về coverage,
+cấu trúc, tài liệu, verification và range dependency khác nhau giữa các manifest.
+Dependency Inventory không chạy package manager, cài package hay tra registry/CVE; các nguồn ngoài Node.js
+chưa nằm trong phạm vi phân tích dependency ở giai đoạn này. Improvement Plan được tạo deterministic từ dữ liệu đã index,
+không khởi chạy LLM synthesis mới;
 Scan Dashboard vẫn chịu trách nhiệm scan, sync và compile.
 
 ### Chu kỳ 3 — Truy vấn động qua MCP (Token Budget Guard)

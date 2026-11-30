@@ -8,6 +8,7 @@ import {
 } from '@/component/shared';
 import { Badge, Button, Card, CardContent } from '@/component/ui';
 import { ArchitectureSummaryCard } from './components/ArchitectureSummaryCard';
+import { DependencyInventoryCard } from './components/dependency-inventory/DependencyInventoryCard';
 import { DomainGlossaryCard } from './components/DomainGlossaryCard';
 import { ImprovementPlanCard } from './components/improvement-plan/ImprovementPlanCard';
 import { useProjectOverview } from './hooks/use-project-overview';
@@ -81,6 +82,11 @@ export function ProjectOverview() {
           <DomainGlossaryCard glossary={overview?.domainGlossary ?? {}} />
           <ImprovementPlanCard
             insights={overview?.insights ?? []}
+            isLoading={overviewIsLoading}
+            error={overviewError}
+          />
+          <DependencyInventoryCard
+            inventory={overview?.dependencyInventory ?? null}
             isLoading={overviewIsLoading}
             error={overviewError}
           />

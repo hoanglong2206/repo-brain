@@ -3,9 +3,10 @@ import type {
   TechnologyProfile,
   VerificationProfileItem,
 } from '@repo-brain/core-domain';
+import type { DependencyInventory } from './dependency-inventory-analyzer.js';
 
 export type ProjectInsightCategory =
-  'analysis-coverage' | 'documentation' | 'structure' | 'verification';
+  'analysis-coverage' | 'dependency-health' | 'documentation' | 'structure' | 'verification';
 export type ProjectInsightPriority = 'high' | 'medium' | 'low';
 
 export interface ProjectInsight {
@@ -25,6 +26,7 @@ export interface ProjectInsightInput {
   domainGlossary: Record<string, string>;
   businessFlowsCount: number;
   verificationProfiles: VerificationProfileItem[];
+  dependencyInventory?: DependencyInventory | null;
 }
 
 const PRIORITY_ORDER: Record<ProjectInsightPriority, number> = {
@@ -108,6 +110,40 @@ export class ProjectInsightBuilder {
         ],
         evidencePaths: [],
         confidence: 1,
+      });
+    }
+
+    const dependencyDeclarations = new Map<string, Map<string, Set<string>>>();
+    for (const dependency of input.dependencyInventory?.dependencies ?? []) {
+      if (dependency.specKind !== 'semver') continue;
+      const byManifest =
+        dependencyDeclarations.get(dependency.name) ?? new Map<string, Set<string>>();
+      const versions = byManifest.get(dependency.manifestPath) ?? new Set<string>();
+      versions.add(dependency.declaredVersion);
+      byManifest.set(dependency.manifestPath, versions);
+      dependencyDeclarations.set(dependency.name, byManifest);
+    }
+
+    for (const [name, declarations] of dependencyDeclarations) {
+      if (declarations.size < 2) continue;
+      const versions = new Set(
+        [...declarations.values()].flatMap((manifestVersions) => [...manifestVersions]),
+      );
+      if (versions.size < 2) continue;
+      const evidencePaths = [...declarations.keys()].sort((left, right) =>
+        left.localeCompare(right),
+      );
+      insights.push({
+        id: `dependency-range-mismatch:${name}`,
+        category: 'dependency-health',
+        priority: 'medium',
+        title: `Review declared ranges for ${name}`,
+        rationale: `The same dependency is declared with different version ranges across ${evidencePaths.length} manifests (${[...versions].sort().join(', ')}). These differences may be intentional, but should be reviewed for workspace compatibility.`,
+        actions: [
+          'Check whether the package ranges should be aligned across workspaces; keep intentional differences when required.',
+        ],
+        evidencePaths,
+        confidence: 0.9,
       });
     }
 
