@@ -22,6 +22,7 @@ import {
   ValidatePathRequestSchema,
   ValidatePathResponseDtoSchema,
 } from '@repo-brain/contracts';
+import { ProjectInsightBuilder } from '@repo-brain/analyzer-project';
 import { z } from 'zod';
 import {
   getProjectIntegrationStatus,
@@ -46,6 +47,7 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
   const app = Fastify({ logger: false });
   const wsHub = new WsProgressHub();
   const workerPool = new ScanWorkerPool();
+  const projectInsightBuilder = new ProjectInsightBuilder();
 
   await app.register(cors, { origin: true });
   await app.register(websocket);
@@ -88,11 +90,29 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     const project = registry.getProjectById(req.params.id);
     if (!project) return reply.status(404).send({ error: 'Project not found' });
 
-    const summary = await buildProjectSummary(project);
+    const [summary, files] = await Promise.all([
+      buildProjectSummary(project),
+      project.repository.getFiles(),
+    ]);
+    const directoryMap = project.directoryMapBuilder.build(files);
+    const directoryMapDto = DirectoryMapDtoSchema.parse({
+      projectId: project.id,
+      ...directoryMap,
+    });
+    const insights = projectInsightBuilder.build({
+      technologyProfile: summary.technologyProfile,
+      directoryMap,
+      domainGlossary: project.metadata.domainGlossary,
+      businessFlowsCount: summary.flowsCount,
+      verificationProfiles: project.metadata.verificationProfiles,
+    });
+
     return ProjectOverviewDtoSchema.parse({
       ...summary,
       architectureSummary: project.metadata.architectureSummary ?? null,
       domainGlossary: project.metadata.domainGlossary,
+      directoryMap: directoryMapDto,
+      insights,
     });
   });
 

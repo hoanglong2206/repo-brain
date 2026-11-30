@@ -6,3 +6,4 @@ export * from './events.js';
 export * from './technology-profile.js';
 export * from './directory-map.js';
 export * from './project-overview.js';
+export * from './project-insights.js';

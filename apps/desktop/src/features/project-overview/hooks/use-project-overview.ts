@@ -15,16 +15,9 @@ export function useProjectOverview() {
     enabled: Boolean(projectId),
   });
 
-  const directoryMapQuery = useQuery({
-    queryKey: queryKeys.directoryMap(daemonUrl, projectId),
-    queryFn: () => projectOverviewService.getDirectoryMap(projectId!),
-    enabled: Boolean(projectId),
-  });
-
   const refresh = async (): Promise<void> => {
     await Promise.all([
       overviewQuery.refetch(),
-      directoryMapQuery.refetch(),
       appQueryClient.invalidateQueries({ queryKey: queryKeys.projects(daemonUrl) }),
     ]);
   };
@@ -34,10 +27,10 @@ export function useProjectOverview() {
     overview: overviewQuery.data ?? null,
     overviewIsLoading: overviewQuery.isLoading,
     overviewError: overviewQuery.isError ? overviewQuery.error.message : null,
-    directoryMap: directoryMapQuery.data ?? null,
-    directoryMapIsLoading: directoryMapQuery.isLoading,
-    directoryMapError: directoryMapQuery.isError ? directoryMapQuery.error.message : null,
-    isRefreshing: overviewQuery.isFetching || directoryMapQuery.isFetching,
+    directoryMap: overviewQuery.data?.directoryMap ?? null,
+    directoryMapIsLoading: overviewQuery.isLoading,
+    directoryMapError: overviewQuery.isError ? overviewQuery.error.message : null,
+    isRefreshing: overviewQuery.isFetching,
     refresh,
   };
 }

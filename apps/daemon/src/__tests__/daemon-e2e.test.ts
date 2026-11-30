@@ -143,6 +143,8 @@ public class OrderController {
         id: projectId,
         name: scanBody.project.name,
         domainGlossary: expect.any(Object),
+        directoryMap: expect.objectContaining({ projectId }),
+        insights: expect.any(Array),
       });
       expect(overviewRes.json()).toHaveProperty('architectureSummary');
 

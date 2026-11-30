@@ -9,6 +9,7 @@ import {
 import { Badge, Button, Card, CardContent } from '@/component/ui';
 import { ArchitectureSummaryCard } from './components/ArchitectureSummaryCard';
 import { DomainGlossaryCard } from './components/DomainGlossaryCard';
+import { ImprovementPlanCard } from './components/improvement-plan/ImprovementPlanCard';
 import { useProjectOverview } from './hooks/use-project-overview';
 
 export function ProjectOverview() {
@@ -78,6 +79,11 @@ export function ProjectOverview() {
             error={overviewError}
           />
           <DomainGlossaryCard glossary={overview?.domainGlossary ?? {}} />
+          <ImprovementPlanCard
+            insights={overview?.insights ?? []}
+            isLoading={overviewIsLoading}
+            error={overviewError}
+          />
           <TechnologyProfileCard
             profile={overview?.technologyProfile ?? activeProject.technologyProfile}
           />

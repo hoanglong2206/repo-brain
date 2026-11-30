@@ -112,8 +112,10 @@ Developer trên Desktop UI
 ```
 
 Project Overview lấy technology profile và metrics từ project summary, directory map từ các file đã index,
-và architecture summary/domain glossary từ metadata scan hiện có hoặc `PLAYBOOK.md` đã biên dịch.
-Màn hình này không khởi chạy LLM synthesis mới; Scan Dashboard vẫn chịu trách nhiệm scan, sync và compile.
+architecture summary/domain glossary từ metadata scan hiện có hoặc `PLAYBOOK.md` đã biên dịch,
+cùng Improvement Plan có bằng chứng về coverage, cấu trúc, tài liệu và verification.
+Improvement Plan được tạo deterministic từ dữ liệu đã index, không khởi chạy LLM synthesis mới;
+Scan Dashboard vẫn chịu trách nhiệm scan, sync và compile.
 
 ### Chu kỳ 3 — Truy vấn động qua MCP (Token Budget Guard)
 ```text
