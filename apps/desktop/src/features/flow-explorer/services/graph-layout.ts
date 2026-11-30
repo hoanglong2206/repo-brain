@@ -87,23 +87,22 @@ export function buildFlowDagreLayout(flow: BusinessFlowDto | undefined): FlowGra
 
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir: 'LR', nodesep: 40, ranksep: 90 });
+  g.setGraph({ rankdir: 'LR', nodesep: 44, ranksep: 96 });
 
   const rawNodes: Node[] = flow.pathNodes.map((path, idx) => {
     const id = `node_${idx}`;
     const baseStyle = resolveFlowNodeVisualStyle(path);
-    g.setNode(id, { width: 220, height: 60 });
+    g.setNode(id, { width: 252, height: 84 });
     return {
       id,
+      type: 'graphNode',
       position: { x: 0, y: 0 },
       data: { label: path },
       style: {
         ...baseStyle,
         border: idx === 0 ? '1px solid #6366f1' : baseStyle.border,
         borderRadius: 10,
-        fontSize: 12,
-        padding: 10,
-        width: 220,
+        width: 252,
       },
     };
   });
@@ -128,7 +127,7 @@ export function buildFlowDagreLayout(flow: BusinessFlowDto | undefined): FlowGra
     const pos = g.node(node.id) ?? { x: 0, y: 0 };
     return {
       ...node,
-      position: { x: pos.x - 110, y: pos.y - 30 },
+      position: { x: pos.x - 126, y: pos.y - 42 },
     };
   });
 
@@ -153,7 +152,7 @@ export function buildModuleGraphLayout(
 
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir: 'LR', nodesep: 36, ranksep: 100 });
+  g.setGraph({ rankdir: 'LR', nodesep: 44, ranksep: 108 });
 
   const nodeKeys = new Set<string>();
   const dedupedEdges: Array<{ id: string; source: string; target: string; label: string }> = [];
@@ -220,18 +219,17 @@ export function buildModuleGraphLayout(
   }
 
   const rawNodes: Node[] = Array.from(nodeKeys).map((key) => {
-    g.setNode(key, { width: 220, height: 56 });
+    g.setNode(key, { width: 252, height: 84 });
     const style = resolveFlowNodeVisualStyle(key);
     return {
       id: key,
+      type: 'graphNode',
       position: { x: 0, y: 0 },
       data: { label: key },
       style: {
         ...style,
         borderRadius: 10,
-        fontSize: 11,
-        padding: 10,
-        width: 220,
+        width: 252,
       },
     };
   });
@@ -255,7 +253,7 @@ export function buildModuleGraphLayout(
     const pos = g.node(node.id) ?? { x: 0, y: 0 };
     return {
       ...node,
-      position: { x: pos.x - 110, y: pos.y - 28 },
+      position: { x: pos.x - 126, y: pos.y - 42 },
     };
   });
 

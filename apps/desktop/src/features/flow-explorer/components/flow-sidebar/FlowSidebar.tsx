@@ -1,6 +1,7 @@
-import { Database } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Database, Search } from 'lucide-react';
 import type { BusinessFlowDto, DbEntityDto } from '@repo-brain/contracts';
-import { Badge, Card, CardContent } from '@/component/ui';
+import { Badge, Card, CardContent, Input } from '@/component/ui';
 
 export interface FlowSidebarProps {
   flows: BusinessFlowDto[];
@@ -17,38 +18,79 @@ export function FlowSidebar({
   onSelectFlow,
   onInspectDbEntity,
 }: FlowSidebarProps) {
+  const [filterText, setFilterText] = useState('');
+
+  const filteredFlows = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    if (!q) return flows;
+    return flows.filter(
+      (flow) =>
+        flow.name.toLowerCase().includes(q) ||
+        flow.domain.toLowerCase().includes(q) ||
+        flow.summary.toLowerCase().includes(q),
+    );
+  }, [flows, filterText]);
+
   return (
-    <Card className="max-h-[540px] overflow-y-auto py-5 lg:col-span-4">
-      <CardContent className="space-y-4">
-        <div className="space-y-3">
-          <h2 className="text-sm font-semibold text-foreground">Flows ({flows.length})</h2>
+    <Card className="flex h-[500px] min-w-0 flex-col overflow-hidden py-4 lg:col-span-4">
+      <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto px-4">
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-foreground">
+              Flows ({filteredFlows.length}/{flows.length})
+            </h2>
+          </div>
+
+          {flows.length > 4 ? (
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-muted-foreground" />
+              <Input
+                className="h-8 pl-8 text-xs"
+                placeholder="Filter flows or routes..."
+                value={filterText}
+                onChange={(e) => setFilterText(e.target.value)}
+              />
+            </div>
+          ) : null}
+
           <div className="space-y-2">
-            {flows.map((flow) => (
+            {filteredFlows.map((flow) => (
               <button
                 key={flow.id}
+                type="button"
                 onClick={() => onSelectFlow(flow.id)}
-                className={`w-full cursor-pointer rounded-lg border p-3 text-left transition ${
+                className={`w-full min-w-0 cursor-pointer overflow-hidden rounded-lg border p-3 text-left transition ${
                   flow.id === activeFlowId
                     ? 'border-indigo-500 bg-indigo-950/40'
                     : 'border-border bg-background/60 hover:border-slate-600'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium text-foreground">{flow.name}</span>
+                <div className="flex min-w-0 items-start justify-between gap-2">
+                  <span className="min-w-0 flex-1 break-words text-xs font-semibold leading-snug text-foreground">
+                    {flow.name}
+                  </span>
                   <Badge
                     variant={flow.verified ? 'default' : 'secondary'}
-                    className={
+                    className={`shrink-0 text-[10px] ${
                       flow.verified
-                        ? 'bg-emerald-950/70 text-emerald-300 border-emerald-800'
-                        : undefined
-                    }
+                        ? 'border-emerald-800 bg-emerald-950/70 text-emerald-300'
+                        : ''
+                    }`}
                   >
                     {flow.verified ? 'Verified' : flow.domain}
                   </Badge>
                 </div>
-                <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{flow.summary}</p>
+                <p className="mt-1.5 line-clamp-2 break-all text-[11px] leading-relaxed text-muted-foreground">
+                  {flow.summary}
+                </p>
               </button>
             ))}
+
+            {filteredFlows.length === 0 ? (
+              <div className="py-4 text-center text-xs text-muted-foreground">
+                No flows match &ldquo;{filterText}&rdquo;.
+              </div>
+            ) : null}
           </div>
         </div>
 
@@ -63,16 +105,21 @@ export function FlowSidebar({
                 key={db.tableName}
                 type="button"
                 onClick={() => onInspectDbEntity(db)}
-                className="w-full cursor-pointer rounded border border-border bg-background/60 px-2.5 py-1.5 text-left text-xs transition hover:border-emerald-600"
+                className="w-full min-w-0 cursor-pointer overflow-hidden rounded border border-border bg-background/60 px-2.5 py-1.5 text-left text-xs transition hover:border-emerald-600"
               >
-                <div className="font-mono text-emerald-300">
+                <div className="truncate font-mono text-emerald-300">
                   {db.schemaName}.{db.tableName}
                 </div>
-                <div className="text-muted-foreground">
+                <div className="text-[11px] text-muted-foreground">
                   {db.columns.length} cols, {db.relations.length} rels
                 </div>
               </button>
             ))}
+            {dbEntities.length === 0 ? (
+              <div className="text-[11px] text-muted-foreground">
+                No Prisma or SQL schema entities detected.
+              </div>
+            ) : null}
           </div>
         </div>
       </CardContent>
