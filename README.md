@@ -115,11 +115,16 @@ bun run cli -- --help
 
 ### Kiểm tra phiên bản & cập nhật packages
 ```bash
-bun run deps:versions       # Xem phiên bản Bun/Node/Git/Workspaces + toàn bộ dependencies & bảng outdated
+bun run deps:versions       # Liệt kê dependency ở root/workspaces (4 nhóm) và kiểm tra bản mới qua bun outdated
 bun run deps:check          # Kiểm tra nhanh các package có bản cập nhật mới qua bun outdated -r
 bun run deps:update         # Cập nhật các package trong phạm vi semver an toàn (^)
 bun run deps:update:latest  # Nâng cấp tất cả package lên phiên bản mới nhất (kể cả major)
 ```
+
+`deps:versions` chỉ đọc manifest để lập danh sách; bước `bun outdated --recursive` tra cứu phiên bản mới
+và có thể cần kết nối registry. Nếu root manifest không đọc được hoặc bước tra cứu thất bại, lệnh sẽ hiển thị
+nguyên nhân và trả exit code khác 0; manifest workspace không hợp lệ sẽ được nêu thành cảnh báo. Script
+không tự cài đặt hay cập nhật packages.
 
 ### Kiểm chứng chất lượng & Build
 ```bash
