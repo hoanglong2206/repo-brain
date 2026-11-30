@@ -12,11 +12,10 @@ export const appQueryClient = new QueryClient({
 export const queryKeys = {
   health: (daemonUrl: string) => ['health', daemonUrl] as const,
   projects: (daemonUrl: string) => ['projects', daemonUrl] as const,
+  validatePath: (daemonUrl: string, path: string) => ['validate-path', daemonUrl, path] as const,
   conflicts: (daemonUrl: string, projectId: string | null) =>
     ['conflicts', daemonUrl, projectId] as const,
   flows: (daemonUrl: string, projectId: string | null) => ['flows', daemonUrl, projectId] as const,
-  learnedRules: (daemonUrl: string, projectId: string | null) =>
-    ['learned-rules', daemonUrl, projectId] as const,
   integrationStatus: (daemonUrl: string, projectId: string | null) =>
     ['integration-status', daemonUrl, projectId] as const,
   contextPack: (daemonUrl: string, projectId: string | null) =>

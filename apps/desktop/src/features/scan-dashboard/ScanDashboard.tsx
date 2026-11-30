@@ -17,6 +17,9 @@ export function ScanDashboard() {
     llmMode,
     scanProgress,
     canBrowseDirectory,
+    pathValidationStatus,
+    pathValidation,
+    pathValidationError,
     integrationStatus,
     contextPack,
     scanMutation,
@@ -34,7 +37,7 @@ export function ScanDashboard() {
       <PageHeader
         title="Scan Dashboard &"
         highlight="Sync Control"
-        description="Scan target repositories, monitor live Worker progress, and compile the 4-layer Context Pack."
+        description="Validate repository path, select synthesis mode, run Full Scan, and compile the Context Pack."
         actions={
           activeProject ? (
             <Button
@@ -54,6 +57,9 @@ export function ScanDashboard() {
         effectiveProjectRoot={effectiveProjectRoot}
         llmMode={llmMode}
         canBrowseDirectory={canBrowseDirectory}
+        pathValidationStatus={pathValidationStatus}
+        pathValidation={pathValidation}
+        pathValidationError={pathValidationError}
         scanProgress={scanProgress}
         isScanning={scanMutation.isPending}
         scanError={scanMutation.isError ? scanMutation.error.message : null}

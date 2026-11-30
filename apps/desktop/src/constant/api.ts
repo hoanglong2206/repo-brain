@@ -4,6 +4,7 @@ export const WS_EVENTS_PATH = '/ws/events';
 export const API_ENDPOINTS = {
   HEALTH: '/health',
   PROJECTS: '/projects',
+  PROJECT_VALIDATE_PATH: '/projects/validate-path',
   PROJECT_SCAN: '/projects/scan',
   PROJECT_SYNC: '/projects/sync',
   projectConflicts: (projectId: string) => `/projects/${projectId}/conflicts`,
@@ -13,9 +14,6 @@ export const API_ENDPOINTS = {
   projectFlows: (projectId: string) => `/projects/${projectId}/flows`,
   projectFlowById: (projectId: string, flowId: string) => `/projects/${projectId}/flows/${flowId}`,
   projectSimulateImpact: (projectId: string) => `/projects/${projectId}/simulate-impact`,
-  projectLearnedRules: (projectId: string) => `/projects/${projectId}/learned-rules`,
-  projectLearnedRuleById: (projectId: string, ruleId: string) =>
-    `/projects/${projectId}/learned-rules/${ruleId}`,
   projectSymbols: (projectId: string) => `/projects/${projectId}/symbols`,
   projectIntegrationStatus: (projectId: string) => `/projects/${projectId}/integration-status`,
   projectInstallHooks: (projectId: string) => `/projects/${projectId}/install-hooks`,

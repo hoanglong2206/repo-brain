@@ -1,9 +1,12 @@
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useProjects } from '@/hooks';
 import { appQueryClient, queryKeys } from '@/lib/react-query';
 import { useDesktopStore } from '@/stores';
 import { scanDashboardService } from '../services/scan-dashboard.service';
 import { useScanFormStore } from '../stores/scan-form.store';
+
+export type PathValidationStatus = 'idle' | 'validating' | 'valid' | 'invalid';
 
 export function useScanDashboard() {
   const daemonUrl = useDesktopStore((state) => state.daemonUrl);
@@ -12,7 +15,37 @@ export function useScanDashboard() {
   const { projectRootInput, llmMode, setProjectRootInput, setLlmMode } = useScanFormStore();
 
   const activeProjectId = activeProject?.id ?? null;
-  const effectiveProjectRoot = projectRootInput.trim() || activeProject?.rootPath || '';
+  const effectiveProjectRoot = (projectRootInput || activeProject?.rootPath || '').trim();
+
+  const [debouncedPath, setDebouncedPath] = useState(effectiveProjectRoot);
+
+  useEffect(() => {
+    if (!effectiveProjectRoot) return;
+    const timer = setTimeout(() => {
+      setDebouncedPath(effectiveProjectRoot);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [effectiveProjectRoot]);
+
+  const activeDebouncedPath = effectiveProjectRoot ? debouncedPath : '';
+
+  const validatePathQuery = useQuery({
+    queryKey: queryKeys.validatePath(daemonUrl, activeDebouncedPath),
+    queryFn: () => scanDashboardService.validatePath(activeDebouncedPath),
+    enabled: Boolean(activeDebouncedPath),
+    retry: false,
+  });
+
+  const isDebouncing = Boolean(effectiveProjectRoot) && effectiveProjectRoot !== activeDebouncedPath;
+  const pathValidationStatus: PathValidationStatus = !effectiveProjectRoot
+    ? 'idle'
+    : isDebouncing || validatePathQuery.isFetching
+      ? 'validating'
+      : validatePathQuery.isError
+        ? 'invalid'
+        : validatePathQuery.data?.valid
+          ? 'valid'
+          : 'invalid';
 
   const integrationQuery = useQuery({
     queryKey: queryKeys.integrationStatus(daemonUrl, activeProjectId),
@@ -27,16 +60,23 @@ export function useScanDashboard() {
   });
 
   const scanMutation = useMutation({
-    mutationFn: () =>
-      scanDashboardService.triggerScan({
-        projectRoot: effectiveProjectRoot,
+    mutationFn: () => {
+      if (pathValidationStatus !== 'valid') {
+        throw new Error('Please enter a valid repository directory before scanning.');
+      }
+      return scanDashboardService.triggerScan({
+        projectRoot: validatePathQuery.data?.resolvedPath || effectiveProjectRoot,
         llmMode,
-      }),
+      });
+    },
     onSuccess: (data) => {
       setActiveProjectId(data.project.id);
       void appQueryClient.invalidateQueries({ queryKey: queryKeys.projects(daemonUrl) });
       void appQueryClient.invalidateQueries({
         queryKey: queryKeys.integrationStatus(daemonUrl, data.project.id),
+      });
+      void appQueryClient.invalidateQueries({
+        queryKey: queryKeys.validatePath(daemonUrl, activeDebouncedPath),
       });
     },
   });
@@ -80,12 +120,14 @@ export function useScanDashboard() {
     const selected = await window.repoBrainDesktop?.selectDirectory();
     if (selected) {
       setProjectRootInput(selected);
+      setDebouncedPath(selected);
     }
   };
 
   const handleSelectProject = (projectId: string, rootPath: string): void => {
     setActiveProjectId(projectId);
     setProjectRootInput(rootPath);
+    setDebouncedPath(rootPath);
   };
 
   return {
@@ -96,6 +138,9 @@ export function useScanDashboard() {
     llmMode,
     scanProgress,
     canBrowseDirectory: Boolean(window.repoBrainDesktop),
+    pathValidationStatus,
+    pathValidation: validatePathQuery.data ?? null,
+    pathValidationError: validatePathQuery.isError ? validatePathQuery.error.message : null,
     integrationStatus: integrationQuery.data ?? null,
     contextPack: contextPackQuery.data ?? null,
     scanMutation,

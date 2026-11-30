@@ -5,12 +5,21 @@ import type {
   IntegrationStatusDto,
   ProjectSummaryDto,
   SyncResultDto,
+  ValidatePathResponseDto,
 } from '@repo-brain/contracts';
 import { API_ENDPOINTS } from '@/constant';
 import { daemonAxios } from '@/lib/axios';
 import type { ScanTriggerPayload } from '../types';
 
 export const scanDashboardService = {
+  async validatePath(projectRoot: string): Promise<ValidatePathResponseDto> {
+    const { data } = await daemonAxios.post<ValidatePathResponseDto>(
+      API_ENDPOINTS.PROJECT_VALIDATE_PATH,
+      { projectRoot },
+    );
+    return data;
+  },
+
   async triggerScan(payload: ScanTriggerPayload): Promise<{ project: ProjectSummaryDto }> {
     const { data } = await daemonAxios.post<{ project: ProjectSummaryDto }>(
       API_ENDPOINTS.PROJECT_SCAN,
