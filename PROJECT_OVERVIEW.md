@@ -12,6 +12,7 @@ Tài liệu này mô tả thiết kế hệ thống của **`repo-brain`** (App 
 +----------------------------------+          +-----------------------------------+
 |  apps/desktop (Electron + React) |          |   App 2 / AI Coding Clients       |
 |  - Scan Dashboard                |          |   (Cursor, Claude, Antigravity)   |
+|  - Project Overview              |                                     |
 |  - Convention Resolver           |          +-----------------+-----------------+
 |  - Flow Explorer (React Flow)    |                            |
 |  - Impact Simulator              |                            | MCP (Stdio / Streamable HTTP)
@@ -91,7 +92,7 @@ Target Repo
    │                                                                         v
    │                                                SQLite (graph.sqlite + symbols_fts)
    │                                                                         │
-   │   └── Profile/Directory Map hiển thị ở Scan Dashboard; map được dựng từ file index
+   │   └── Profile/Directory Map hiển thị ở Project Overview; map được dựng từ file index
    └─[Pha 2: LLM Synthesis (tùy mode, qua hash cache)]──────────────────────┘
        ├── Nén chữ ký hàm + cạnh đồ thị (không gửi tràn lan raw code)
        ├── Zod Structured Output → BusinessFlows (UI → API → Service → DB)
@@ -101,6 +102,7 @@ Target Repo
 ### Chu kỳ 2 — Human Curation & Compile Context Pack
 ```text
 Developer trên Desktop UI
+   ├── Project Overview: xem công nghệ, cấu trúc thư mục, architecture summary & domain glossary
    ├── Convention Resolver: Chọn chuẩn hiện hành, gắn cờ legacy_ignore cho module cũ
    ├── Flow Explorer: Xem/hiệu chỉnh sơ đồ React Flow, đánh dấu verified = true
    └── Bấm "Compile & Lock"
@@ -108,6 +110,10 @@ Developer trên Desktop UI
           v
    CompileContextPackUseCase ──> IContextCompiler ──> .repo-brain/shared/*
 ```
+
+Project Overview lấy technology profile và metrics từ project summary, directory map từ các file đã index,
+và architecture summary/domain glossary từ metadata scan hiện có hoặc `PLAYBOOK.md` đã biên dịch.
+Màn hình này không khởi chạy LLM synthesis mới; Scan Dashboard vẫn chịu trách nhiệm scan, sync và compile.
 
 ### Chu kỳ 3 — Truy vấn động qua MCP (Token Budget Guard)
 ```text

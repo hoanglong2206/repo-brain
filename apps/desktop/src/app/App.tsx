@@ -8,6 +8,7 @@ import {
   ConventionReviewScreen,
   FlowExplorerScreen,
   ImpactSimulatorScreen,
+  ProjectOverviewScreen,
   ScanDashboardScreen,
 } from '@/screens';
 import { useDesktopStore } from '@/stores';
@@ -30,6 +31,7 @@ function DesktopShell() {
       onSelectRoute={setActiveRoute}
       onToggleSidebar={toggleSidebar}
     >
+      {activeRoute === 'overview' && <ProjectOverviewScreen />}
       {activeRoute === 'scan' && <ScanDashboardScreen />}
       {activeRoute === 'conventions' && <ConventionReviewScreen />}
       {activeRoute === 'flows' && <FlowExplorerScreen />}

@@ -10,6 +10,7 @@ import type {
 } from '@repo-brain/contracts';
 import { API_ENDPOINTS } from '@/constant';
 import { daemonAxios } from '@/lib/axios';
+import { projectAnalysisService } from '@/lib/api/project-analysis.service';
 import type { ScanTriggerPayload } from '../types';
 
 export const scanDashboardService = {
@@ -38,10 +39,7 @@ export const scanDashboardService = {
   },
 
   async getDirectoryMap(projectId: string): Promise<DirectoryMapDto> {
-    const { data } = await daemonAxios.get<DirectoryMapDto>(
-      API_ENDPOINTS.projectDirectoryMap(projectId),
-    );
-    return data;
+    return projectAnalysisService.getDirectoryMap(projectId);
   },
 
   async compileContextPack(projectId: string): Promise<CompileResultDto> {

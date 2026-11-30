@@ -120,13 +120,37 @@ public class OrderController {
       });
       expect(scanRes.statusCode).toBe(200);
       const scanBody = scanRes.json() as {
-        project: { id: string; filesCount: number; symbolsCount: number; flowsCount: number };
+        project: {
+          id: string;
+          name: string;
+          filesCount: number;
+          symbolsCount: number;
+          flowsCount: number;
+        };
       };
       expect(scanBody.project.filesCount).toBe(4);
       expect(scanBody.project.symbolsCount).toBeGreaterThanOrEqual(4);
       expect(scanBody.project.flowsCount).toBeGreaterThanOrEqual(1);
 
       projectId = scanBody.project.id;
+
+      const overviewRes = await app.inject({
+        method: 'GET',
+        url: `/projects/${projectId}/overview`,
+      });
+      expect(overviewRes.statusCode).toBe(200);
+      expect(overviewRes.json()).toMatchObject({
+        id: projectId,
+        name: scanBody.project.name,
+        domainGlossary: expect.any(Object),
+      });
+      expect(overviewRes.json()).toHaveProperty('architectureSummary');
+
+      const missingOverviewRes = await app.inject({
+        method: 'GET',
+        url: '/projects/missing-project/overview',
+      });
+      expect(missingOverviewRes.statusCode).toBe(404);
 
       const directoryMapRes = await app.inject({
         method: 'GET',
@@ -251,8 +275,32 @@ public class OrderController {
 
     // Verify ProjectRegistry persistence across Daemon restarts
     registry.closeAll();
+    await writeFile(
+      join(repoRoot, '.repo-brain', 'shared', 'PLAYBOOK.md'),
+      [
+        '# E2E Architecture Playbook',
+        '',
+        '## 1. Architecture Overview',
+        'Known project architecture.',
+        '',
+        '- **Active Files Indexed:** 4',
+        '- **Symbols Indexed:** 4',
+        '',
+        '## 2. Domain Glossary',
+        '- **Order**: A purchase request.',
+        '',
+        '## 3. Verified & Synthesized Business Flows',
+        '*(No business flows synthesized yet)*',
+        '',
+      ].join('\r\n'),
+      'utf8',
+    );
     const restartedRegistry = new ProjectRegistry('deterministic-only', { registryPath });
     registries.push(restartedRegistry);
     expect(restartedRegistry.listProjects().map((p) => p.id)).toContain(projectId);
+    expect(restartedRegistry.getProjectById(projectId)?.metadata).toMatchObject({
+      architectureSummary: 'Known project architecture.',
+      domainGlossary: { Order: 'A purchase request.' },
+    });
   });
 });

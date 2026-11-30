@@ -86,6 +86,9 @@ export function useScanDashboard() {
         queryKey: queryKeys.directoryMap(daemonUrl, data.project.id),
       });
       void appQueryClient.invalidateQueries({
+        queryKey: queryKeys.projectOverview(daemonUrl, data.project.id),
+      });
+      void appQueryClient.invalidateQueries({
         queryKey: queryKeys.validatePath(daemonUrl, activeDebouncedPath),
       });
     },
@@ -93,10 +96,13 @@ export function useScanDashboard() {
 
   const syncMutation = useMutation({
     mutationFn: () => scanDashboardService.triggerSync(effectiveProjectRoot),
-    onSuccess: () => {
+    onSuccess: (data) => {
       void appQueryClient.invalidateQueries({ queryKey: queryKeys.projects(daemonUrl) });
       void appQueryClient.invalidateQueries({
         queryKey: queryKeys.directoryMaps(daemonUrl),
+      });
+      void appQueryClient.invalidateQueries({
+        queryKey: queryKeys.projectOverview(daemonUrl, data.projectId),
       });
     },
   });
@@ -113,6 +119,9 @@ export function useScanDashboard() {
       });
       void appQueryClient.invalidateQueries({
         queryKey: queryKeys.integrationStatus(daemonUrl, activeProjectId),
+      });
+      void appQueryClient.invalidateQueries({
+        queryKey: queryKeys.projectOverview(daemonUrl, activeProjectId),
       });
     },
   });

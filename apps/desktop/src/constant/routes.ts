@@ -1,4 +1,4 @@
-export type DesktopRouteId = 'scan' | 'conventions' | 'flows' | 'impact';
+export type DesktopRouteId = 'overview' | 'scan' | 'conventions' | 'flows' | 'impact';
 
 export interface DesktopRouteMeta {
   id: DesktopRouteId;
@@ -8,6 +8,12 @@ export interface DesktopRouteMeta {
 }
 
 export const DESKTOP_ROUTES: readonly DesktopRouteMeta[] = [
+  {
+    id: 'overview',
+    path: '/overview',
+    label: 'Project Overview',
+    description: 'Review repository technology, architecture, glossary, and directory structure.',
+  },
   {
     id: 'scan',
     path: '/scan',

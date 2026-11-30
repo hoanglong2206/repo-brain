@@ -1,5 +1,6 @@
 import {
   Brain,
+  BookOpenText,
   GitMerge,
   Network,
   Radar,
@@ -11,6 +12,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/component/ui';
 import type { DesktopRouteId, DesktopRouteMeta } from '@/constant';
 
 const ROUTE_ICONS: Record<DesktopRouteId, LucideIcon> = {
+  overview: BookOpenText,
   scan: Radar,
   conventions: ShieldAlert,
   flows: Network,

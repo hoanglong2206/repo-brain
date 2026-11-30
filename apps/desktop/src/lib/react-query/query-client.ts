@@ -15,6 +15,8 @@ export const queryKeys = {
   directoryMaps: (daemonUrl: string) => ['directory-map', daemonUrl] as const,
   directoryMap: (daemonUrl: string, projectId: string | null) =>
     ['directory-map', daemonUrl, projectId] as const,
+  projectOverview: (daemonUrl: string, projectId: string | null) =>
+    ['project-overview', daemonUrl, projectId] as const,
   validatePath: (daemonUrl: string, path: string) => ['validate-path', daemonUrl, path] as const,
   conflicts: (daemonUrl: string, projectId: string | null) =>
     ['conflicts', daemonUrl, projectId] as const,

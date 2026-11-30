@@ -13,6 +13,7 @@ import {
   IncrementalSyncRequestSchema,
   InstallHooksResponseDtoSchema,
   IntegrationStatusDtoSchema,
+  ProjectOverviewDtoSchema,
   ProjectSummaryDtoSchema,
   QueryImpactSubgraphInputSchema,
   ResolveConflictRequestSchema,
@@ -81,6 +82,18 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     const files = await project.repository.getFiles();
     const directoryMap = project.directoryMapBuilder.build(files);
     return DirectoryMapDtoSchema.parse({ projectId: project.id, ...directoryMap });
+  });
+
+  app.get<{ Params: { id: string } }>('/projects/:id/overview', async (req, reply) => {
+    const project = registry.getProjectById(req.params.id);
+    if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+    const summary = await buildProjectSummary(project);
+    return ProjectOverviewDtoSchema.parse({
+      ...summary,
+      architectureSummary: project.metadata.architectureSummary ?? null,
+      domainGlossary: project.metadata.domainGlossary,
+    });
   });
 
   app.post('/projects/validate-path', async (req, reply) => {

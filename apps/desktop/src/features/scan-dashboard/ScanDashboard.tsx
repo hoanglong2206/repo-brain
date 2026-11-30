@@ -1,13 +1,15 @@
 import { Lock } from 'lucide-react';
-import { PageHeader } from '@/component/shared';
+import {
+  DirectoryMapCard,
+  PageHeader,
+  ProjectMetricsGrid,
+  TechnologyProfileCard,
+} from '@/component/shared';
 import { Button } from '@/component/ui';
 import { ContextPackPreviewCard } from './components/context-pack-preview/ContextPackPreviewCard';
-import { DirectoryMapCard } from './components/directory-map/DirectoryMapCard';
 import { IntegrationPanelCard } from './components/integration-panel/IntegrationPanelCard';
-import { ProjectMetricsGrid } from './components/project-list/ProjectMetricsGrid';
 import { RegisteredProjectsCard } from './components/project-list/RegisteredProjectsCard';
 import { ScanControlsCard } from './components/scan-controls/ScanControlsCard';
-import { TechnologyProfileCard } from './components/technology-profile/TechnologyProfileCard';
 import { useScanDashboard } from './hooks/use-scan-dashboard';
 
 export function ScanDashboard() {

@@ -242,9 +242,43 @@ function loadExistingCompiledMetadata(projectRoot: string): ProjectCachedMetadat
     if (existsSync(gitPath)) {
       metadata.gitRules = JSON.parse(readFileSync(gitPath, 'utf8')) as GitRulesSummary;
     }
+
+    const playbookPath = join(sharedDir, 'PLAYBOOK.md');
+    if (existsSync(playbookPath)) {
+      const playbook = readFileSync(playbookPath, 'utf8').replace(/\r\n/g, '\n');
+      const architectureSection = extractMarkdownSection(
+        playbook,
+        '## 1. Architecture Overview',
+        '## 2. Domain Glossary',
+      );
+      if (architectureSection) {
+        metadata.architectureSummary =
+          architectureSection.split('\n- **Active Files Indexed:**')[0]?.trim() ||
+          architectureSection.trim();
+      }
+
+      const glossarySection = extractMarkdownSection(
+        playbook,
+        '## 2. Domain Glossary',
+        '## 3. Verified & Synthesized Business Flows',
+      );
+      for (const match of glossarySection.matchAll(/^- \*\*(.+?)\*\*:\s*(.*)$/gm)) {
+        const [, term, definition] = match;
+        if (term && definition) metadata.domainGlossary[term] = definition;
+      }
+    }
   } catch {
     // Non-fatal if shared artifacts do not exist yet
   }
 
   return metadata;
+}
+
+function extractMarkdownSection(markdown: string, heading: string, nextHeading: string): string {
+  const headingIndex = markdown.indexOf(`${heading}\n`);
+  if (headingIndex < 0) return '';
+
+  const contentStart = headingIndex + heading.length + 1;
+  const nextHeadingIndex = markdown.indexOf(nextHeading, contentStart);
+  return markdown.slice(contentStart, nextHeadingIndex < 0 ? undefined : nextHeadingIndex).trim();
 }

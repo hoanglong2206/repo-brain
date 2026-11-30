@@ -1,5 +1,5 @@
 import type { ProjectSummaryDto } from '@repo-brain/contracts';
-import { MetricCard } from '@/component/shared';
+import { MetricCard } from './MetricCard';
 
 export interface ProjectMetricsGridProps {
   project: ProjectSummaryDto;
