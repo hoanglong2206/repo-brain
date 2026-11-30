@@ -128,6 +128,35 @@ public class OrderController {
 
       projectId = scanBody.project.id;
 
+      const directoryMapRes = await app.inject({
+        method: 'GET',
+        url: `/projects/${projectId}/directory-map`,
+      });
+      expect(directoryMapRes.statusCode).toBe(200);
+      const directoryMapBody = directoryMapRes.json() as {
+        indexedFilesCount: number;
+        directories: Array<{
+          path: string;
+          purposeCategory: string;
+          totalFileCount: number;
+          evidencePaths: string[];
+        }>;
+      };
+      expect(directoryMapBody.indexedFilesCount).toBe(scanBody.project.filesCount);
+      expect(
+        directoryMapBody.directories.find((directory) => directory.path === 'src/orders'),
+      ).toMatchObject({
+        purposeCategory: 'source',
+        totalFileCount: 2,
+        evidencePaths: expect.arrayContaining(['src/orders/order-controller.ts']),
+      });
+
+      const missingDirectoryMapRes = await app.inject({
+        method: 'GET',
+        url: '/projects/missing-project/directory-map',
+      });
+      expect(missingDirectoryMapRes.statusCode).toBe(404);
+
       // Cross-file impact query starting from order-service.ts must reach order-controller.ts via linked CALLS/IMPORTS
       const impactRes = await app.inject({
         method: 'POST',

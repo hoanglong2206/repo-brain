@@ -8,6 +8,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import {
   CompileContextPackRequestSchema,
   ContextPackPreviewDtoSchema,
+  DirectoryMapDtoSchema,
   HealthResponseDtoSchema,
   IncrementalSyncRequestSchema,
   InstallHooksResponseDtoSchema,
@@ -71,6 +72,15 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
       registry.listProjects().map((proj) => buildProjectSummary(proj)),
     );
     return { projects: summaries };
+  });
+
+  app.get<{ Params: { id: string } }>('/projects/:id/directory-map', async (req, reply) => {
+    const project = registry.getProjectById(req.params.id);
+    if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+    const files = await project.repository.getFiles();
+    const directoryMap = project.directoryMapBuilder.build(files);
+    return DirectoryMapDtoSchema.parse({ projectId: project.id, ...directoryMap });
   });
 
   app.post('/projects/validate-path', async (req, reply) => {

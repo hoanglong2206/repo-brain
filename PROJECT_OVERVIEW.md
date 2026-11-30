@@ -58,13 +58,14 @@ Monorepo áp dụng **Clean Architecture** nghiêm ngặt. Mọi phụ thuộc c
                            packages/contracts (Zod schemas, DTOs, MCP & WS contracts)
 ```
 
-- **`packages/core-domain`** không chứa bất kỳ import nào tới `drizzle-orm`, `better-sqlite3`, `fastify`, `react`, `electron`, `web-tree-sitter`, `ai`, `node:fs` hay `node:child_process`. Toàn bộ I/O được trừu tượng hóa qua 6 Ports:
+- **`packages/core-domain`** không chứa bất kỳ import nào tới `drizzle-orm`, `better-sqlite3`, `fastify`, `react`, `electron`, `web-tree-sitter`, `ai`, `node:fs` hay `node:child_process`. Toàn bộ I/O được trừu tượng hóa qua các Ports:
   - `IGraphRepository`
   - `ILanguageExtractor`
   - `IDbExtractor`
   - `IGitMiner`
   - `ILlmSynthesizer`
   - `IContextCompiler`
+  - `IProjectProfiler`
 - **`apps/daemon`** đóng vai trò **Composition Root**: khởi tạo concrete adapters (`SqliteGraphRepository`, `LanguageExtractorRegistry`, `DbSchemaExtractor`, `GitIntelligenceMiner`, `VercelLlmSynthesizer`, `SharedContextCompiler`) và inject vào 5 Use Cases trong `core-domain`.
 - Ranh giới import được kiểm soát tự động bằng **ESLint (`no-restricted-imports`)**.
 
@@ -81,6 +82,7 @@ Target Repo
    │   ├── Technology Profiler (extensions + manifests) → Project Profile   │
    │   ├── AST Extractor (TS/JS, Java plugin registry) → Symbols & Edges     │
    │   ├── DB Extractor (Prisma / SQL CREATE TABLE)    → DbEntities          │
+   │   ├── Directory Map Builder (indexed paths) → Folder purpose & evidence│
    │   └── Git Intelligence Miner (git log stream)                           │
    │        ├── Recency Score (ưu tiên 90 ngày gần nhất tách chuẩn mới/cũ)   │
    │        ├── Co-change Matrix P(B|A)                                      │
@@ -89,7 +91,7 @@ Target Repo
    │                                                                         v
    │                                                SQLite (graph.sqlite + symbols_fts)
    │                                                                         │
-   │   └── Technology Profile được lưu cục bộ và hiển thị trên Scan Dashboard
+   │   └── Profile/Directory Map hiển thị ở Scan Dashboard; map được dựng từ file index
    └─[Pha 2: LLM Synthesis (tùy mode, qua hash cache)]──────────────────────┘
        ├── Nén chữ ký hàm + cạnh đồ thị (không gửi tràn lan raw code)
        ├── Zod Structured Output → BusinessFlows (UI → API → Service → DB)

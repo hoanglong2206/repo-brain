@@ -1,6 +1,7 @@
 import type {
   CompileResultDto,
   ContextPackPreviewDto,
+  DirectoryMapDto,
   InstallHooksResponseDto,
   IntegrationStatusDto,
   ProjectSummaryDto,
@@ -33,6 +34,13 @@ export const scanDashboardService = {
       projectRoot,
       triggerSource: 'manual',
     });
+    return data;
+  },
+
+  async getDirectoryMap(projectId: string): Promise<DirectoryMapDto> {
+    const { data } = await daemonAxios.get<DirectoryMapDto>(
+      API_ENDPOINTS.projectDirectoryMap(projectId),
+    );
     return data;
   },
 

@@ -2,6 +2,7 @@ import { Lock } from 'lucide-react';
 import { PageHeader } from '@/component/shared';
 import { Button } from '@/component/ui';
 import { ContextPackPreviewCard } from './components/context-pack-preview/ContextPackPreviewCard';
+import { DirectoryMapCard } from './components/directory-map/DirectoryMapCard';
 import { IntegrationPanelCard } from './components/integration-panel/IntegrationPanelCard';
 import { ProjectMetricsGrid } from './components/project-list/ProjectMetricsGrid';
 import { RegisteredProjectsCard } from './components/project-list/RegisteredProjectsCard';
@@ -23,6 +24,9 @@ export function ScanDashboard() {
     pathValidationError,
     integrationStatus,
     contextPack,
+    directoryMap,
+    directoryMapIsLoading,
+    directoryMapError,
     scanMutation,
     syncMutation,
     compileMutation,
@@ -83,6 +87,11 @@ export function ScanDashboard() {
         <>
           <ProjectMetricsGrid project={activeProject} />
           <TechnologyProfileCard profile={activeProject.technologyProfile} />
+          <DirectoryMapCard
+            directoryMap={directoryMap}
+            isLoading={directoryMapIsLoading}
+            error={directoryMapError}
+          />
         </>
       ) : null}
 

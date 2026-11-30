@@ -36,7 +36,8 @@ export function useScanDashboard() {
     retry: false,
   });
 
-  const isDebouncing = Boolean(effectiveProjectRoot) && effectiveProjectRoot !== activeDebouncedPath;
+  const isDebouncing =
+    Boolean(effectiveProjectRoot) && effectiveProjectRoot !== activeDebouncedPath;
   const pathValidationStatus: PathValidationStatus = !effectiveProjectRoot
     ? 'idle'
     : isDebouncing || validatePathQuery.isFetching
@@ -59,6 +60,12 @@ export function useScanDashboard() {
     enabled: Boolean(activeProjectId),
   });
 
+  const directoryMapQuery = useQuery({
+    queryKey: queryKeys.directoryMap(daemonUrl, activeProjectId),
+    queryFn: () => scanDashboardService.getDirectoryMap(activeProjectId!),
+    enabled: Boolean(activeProjectId),
+  });
+
   const scanMutation = useMutation({
     mutationFn: () => {
       if (pathValidationStatus !== 'valid') {
@@ -76,6 +83,9 @@ export function useScanDashboard() {
         queryKey: queryKeys.integrationStatus(daemonUrl, data.project.id),
       });
       void appQueryClient.invalidateQueries({
+        queryKey: queryKeys.directoryMap(daemonUrl, data.project.id),
+      });
+      void appQueryClient.invalidateQueries({
         queryKey: queryKeys.validatePath(daemonUrl, activeDebouncedPath),
       });
     },
@@ -85,6 +95,9 @@ export function useScanDashboard() {
     mutationFn: () => scanDashboardService.triggerSync(effectiveProjectRoot),
     onSuccess: () => {
       void appQueryClient.invalidateQueries({ queryKey: queryKeys.projects(daemonUrl) });
+      void appQueryClient.invalidateQueries({
+        queryKey: queryKeys.directoryMaps(daemonUrl),
+      });
     },
   });
 
@@ -143,6 +156,9 @@ export function useScanDashboard() {
     pathValidationError: validatePathQuery.isError ? validatePathQuery.error.message : null,
     integrationStatus: integrationQuery.data ?? null,
     contextPack: contextPackQuery.data ?? null,
+    directoryMap: directoryMapQuery.data ?? null,
+    directoryMapIsLoading: directoryMapQuery.isLoading,
+    directoryMapError: directoryMapQuery.isError ? directoryMapQuery.error.message : null,
     scanMutation,
     syncMutation,
     compileMutation,

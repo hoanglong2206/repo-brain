@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { createDefaultLanguageRegistry } from '@repo-brain/analyzer-ast';
 import { DbSchemaExtractor } from '@repo-brain/analyzer-db';
 import { GitIntelligenceMiner } from '@repo-brain/analyzer-git';
-import { ProjectProfiler } from '@repo-brain/analyzer-project';
+import { DirectoryMapBuilder, ProjectProfiler } from '@repo-brain/analyzer-project';
 import { SharedContextCompiler } from '@repo-brain/context-compiler';
 import {
   CompileContextPackUseCase,
@@ -38,6 +38,7 @@ export interface ManagedProject {
   rootPath: string;
   repository: SqliteGraphRepository;
   workspaceReader: NodeWorkspaceReader;
+  directoryMapBuilder: DirectoryMapBuilder;
   runFullScan: RunFullScanUseCase;
   runIncrementalSync: RunIncrementalSyncUseCase;
   queryImpactSubgraph: QueryImpactSubgraphUseCase;
@@ -104,6 +105,7 @@ export class ProjectRegistry {
     const dbExtractor = new DbSchemaExtractor();
     const gitMiner = new GitIntelligenceMiner();
     const projectProfiler = new ProjectProfiler();
+    const directoryMapBuilder = new DirectoryMapBuilder();
     const llmSynthesizer = new VercelLlmSynthesizer();
     const contextCompiler = new SharedContextCompiler();
 
@@ -113,6 +115,7 @@ export class ProjectRegistry {
       rootPath: resolvedRoot,
       repository,
       workspaceReader,
+      directoryMapBuilder,
       runFullScan: new RunFullScanUseCase(
         workspaceReader,
         repository,

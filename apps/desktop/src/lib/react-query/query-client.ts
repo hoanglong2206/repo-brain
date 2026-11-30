@@ -12,6 +12,9 @@ export const appQueryClient = new QueryClient({
 export const queryKeys = {
   health: (daemonUrl: string) => ['health', daemonUrl] as const,
   projects: (daemonUrl: string) => ['projects', daemonUrl] as const,
+  directoryMaps: (daemonUrl: string) => ['directory-map', daemonUrl] as const,
+  directoryMap: (daemonUrl: string, projectId: string | null) =>
+    ['directory-map', daemonUrl, projectId] as const,
   validatePath: (daemonUrl: string, path: string) => ['validate-path', daemonUrl, path] as const,
   conflicts: (daemonUrl: string, projectId: string | null) =>
     ['conflicts', daemonUrl, projectId] as const,

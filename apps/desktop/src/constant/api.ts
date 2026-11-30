@@ -7,6 +7,7 @@ export const API_ENDPOINTS = {
   PROJECT_VALIDATE_PATH: '/projects/validate-path',
   PROJECT_SCAN: '/projects/scan',
   PROJECT_SYNC: '/projects/sync',
+  projectDirectoryMap: (projectId: string) => `/projects/${projectId}/directory-map`,
   projectConflicts: (projectId: string) => `/projects/${projectId}/conflicts`,
   projectResolveConflict: (projectId: string) => `/projects/${projectId}/conflicts/resolve`,
   projectLegacyIgnore: (projectId: string) => `/projects/${projectId}/legacy-ignore`,
