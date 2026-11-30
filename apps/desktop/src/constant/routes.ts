@@ -1,4 +1,4 @@
-export type DesktopRouteId = 'scan' | 'conventions' | 'flows' | 'impact' | 'rules';
+export type DesktopRouteId = 'scan' | 'conventions' | 'flows' | 'impact';
 
 export interface DesktopRouteMeta {
   id: DesktopRouteId;
@@ -12,7 +12,7 @@ export const DESKTOP_ROUTES: readonly DesktopRouteMeta[] = [
     id: 'scan',
     path: '/scan',
     label: 'Scan Dashboard',
-    description: 'Scan repositories, monitor live Worker progress, and compile Context Pack.',
+    description: 'Validate repo path, select LLM mode, run Full Scan, and compile Context Pack.',
   },
   {
     id: 'conventions',
@@ -30,12 +30,6 @@ export const DESKTOP_ROUTES: readonly DesktopRouteMeta[] = [
     id: 'impact',
     path: '/impact',
     label: 'Impact Simulator',
-    description: 'Simulate MCP query_impact_subgraph with Token Budget Guard.',
-  },
-  {
-    id: 'rules',
-    path: '/rules',
-    label: 'Learned Rules',
-    description: 'Review PR learnings queued by App 2 before compiling LEARNED_RULES.md.',
+    description: 'Trace impacted files, symbols, DB entities, and risks from a task or query.',
   },
 ] as const;

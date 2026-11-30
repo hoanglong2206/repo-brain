@@ -8,7 +8,6 @@ import {
   GetGoldenExemplarsOutputSchema,
   GetProjectPlaybookOutputSchema,
   GetVerificationProfileOutputSchema,
-  ProposeLearnedRuleOutputSchema,
   QueryImpactSubgraphOutputSchema,
 } from '@repo-brain/contracts';
 import { createDaemonServer } from '../http/server.js';
@@ -40,7 +39,7 @@ describe('MCP Server Integration (Streamable HTTP Client)', () => {
     tempDirs.length = 0;
   });
 
-  it('connects a real MCP Client and executes all 5 tools against compiled project intelligence', async () => {
+  it('connects a real MCP Client and executes all 4 tools against compiled project intelligence', async () => {
     const repoRoot = await mkdtemp(join(tmpdir(), 'repo-brain-mcp-repo-'));
     const registryHome = await mkdtemp(join(tmpdir(), 'repo-brain-mcp-home-'));
     tempDirs.push(repoRoot, registryHome);
@@ -131,13 +130,12 @@ export function registerPaymentRoutes(app: { post: (p: string, fn: unknown) => v
 
       await client.connect(transport);
 
-      // 1. Verify all 5 MCP tools are registered
+      // 1. Verify all 4 MCP tools are registered
       const listed = await client.listTools();
       expect(listed.tools.map((t) => t.name).sort()).toEqual([
         'get_golden_exemplars',
         'get_project_playbook',
         'get_verification_profile',
-        'propose_learned_rule',
         'query_impact_subgraph',
       ]);
 
@@ -187,27 +185,6 @@ export function registerPaymentRoutes(app: { post: (p: string, fn: unknown) => v
         extractJsonToolText(verifyRaw as { content?: Array<{ type: string; text?: string }> }),
       );
       expect(verifyProfile.matchedProfiles.length).toBeGreaterThanOrEqual(1);
-
-      // 6. propose_learned_rule (Closed-Loop Learning)
-      const proposeRaw = await client.callTool({
-        name: 'propose_learned_rule',
-        arguments: {
-          prContext: 'PR #42',
-          reviewComment: 'Always pass idempotencyKey when invoking chargeCustomer.',
-          suggestedScope: 'src/payments/**',
-        },
-      });
-      const proposed = ProposeLearnedRuleOutputSchema.parse(
-        extractJsonToolText(proposeRaw as { content?: Array<{ type: string; text?: string }> }),
-      );
-      expect(proposed.queuedForReview).toBe(true);
-      expect(proposed.rule.status).toBe('pending');
-      expect(proposed.rule.sourcePr).toBe('PR #42');
-
-      const storedPending = await registry
-        .getProjectById(projectId)!
-        .repository.getLearnedRules('pending');
-      expect(storedPending.map((r) => r.id)).toContain(proposed.rule.id);
     } finally {
       await transport.close().catch(() => undefined);
       await client.close().catch(() => undefined);

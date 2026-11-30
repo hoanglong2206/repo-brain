@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type {
   ContextPackPreviewDto,
   InstallHooksResponseDto,
@@ -48,6 +49,9 @@ export async function getProjectIntegrationStatus(
     existsSync(join(sharedDir, fileName)),
   ).length;
 
+  const daemonPkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const stdioEntryPath = join(daemonPkgRoot, 'dist', 'mcp', 'stdio-entry.js').replace(/\\/g, '/');
+
   return {
     projectId,
     initialized: existsSync(sharedDir) || existsSync(localDir),
@@ -60,7 +64,7 @@ export async function getProjectIntegrationStatus(
     compiledFilesCount,
     mcpConfig: {
       streamableHttpUrl: `${daemonBaseUrl.replace(/\/+$/, '')}/mcp`,
-      stdioEntryArgs: [resolve('apps/daemon/dist/mcp/stdio-entry.js').replace(/\\/g, '/')],
+      stdioEntryArgs: [stdioEntryPath],
     },
   };
 }

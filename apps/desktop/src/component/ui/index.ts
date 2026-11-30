@@ -7,3 +7,4 @@ export * from './select';
 export * from './tabs';
 export * from './text-underline';
 export * from './textarea';
+export * from './tooltip';

@@ -49,9 +49,6 @@ export function RegisteredProjectsCard({
                       {proj.pendingConflictsCount} conflicts
                     </Badge>
                   ) : null}
-                  {proj.pendingRulesCount > 0 ? (
-                    <Badge variant="secondary">{proj.pendingRulesCount} pending rules</Badge>
-                  ) : null}
                 </div>
                 <div className="text-xs text-muted-foreground">{proj.rootPath}</div>
               </div>

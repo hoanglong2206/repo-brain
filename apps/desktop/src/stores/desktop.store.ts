@@ -14,12 +14,14 @@ interface DesktopState {
   daemonUrl: string;
   activeProjectId: string | null;
   wsConnected: boolean;
+  sidebarCollapsed: boolean;
   scanProgress: ScanProgressState;
   lastEvent: DaemonWsEvent | null;
   setActiveRoute: (route: DesktopRouteId) => void;
   setDaemonUrl: (url: string) => void;
   setActiveProjectId: (id: string | null) => void;
   setWsConnected: (connected: boolean) => void;
+  toggleSidebar: () => void;
   applyWsEvent: (event: DaemonWsEvent) => void;
 }
 
@@ -28,6 +30,7 @@ export const useDesktopStore = create<DesktopState>((set) => ({
   daemonUrl: DEFAULT_DAEMON_URL,
   activeProjectId: null,
   wsConnected: false,
+  sidebarCollapsed: false,
   scanProgress: {
     active: false,
     phase: 'idle',
@@ -39,6 +42,7 @@ export const useDesktopStore = create<DesktopState>((set) => ({
   setDaemonUrl: (daemonUrl) => set({ daemonUrl }),
   setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
   setWsConnected: (wsConnected) => set({ wsConnected }),
+  toggleSidebar: () => set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
   applyWsEvent: (event) =>
     set((state) => {
       if (event.type === 'scan:started') {

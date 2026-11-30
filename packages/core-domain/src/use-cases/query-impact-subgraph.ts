@@ -18,9 +18,127 @@ const ROLE_PRIORITY_WEIGHTS: Record<string, number> = {
   test: 2,
 };
 
+const QUERY_STOPWORDS = new Set([
+  'a',
+  'an',
+  'and',
+  'are',
+  'as',
+  'at',
+  'be',
+  'by',
+  'for',
+  'from',
+  'in',
+  'into',
+  'is',
+  'it',
+  'of',
+  'on',
+  'or',
+  'that',
+  'the',
+  'this',
+  'to',
+  'with',
+  'when',
+  'where',
+  'add',
+  'bug',
+  'change',
+  'check',
+  'create',
+  'delete',
+  'edit',
+  'feature',
+  'fix',
+  'implement',
+  'modify',
+  'refactor',
+  'remove',
+  'task',
+  'update',
+  'va',
+  'cho',
+  'cua',
+  'trong',
+  'khi',
+  'tu',
+  'den',
+  'voi',
+  'them',
+  'sua',
+  'xoa',
+  'cap',
+  'nhat',
+  'tinh',
+  'nang',
+  'kiem',
+  'tra',
+  'luong',
+  'man',
+]);
+
+/**
+ * Extract normalized semantic keywords from a Task description or Query string,
+ * splitting camelCase/PascalCase/snake_case/kebab-case/path tokens and filtering stopwords.
+ */
+export function extractQueryKeywords(query: string): string[] {
+  const expanded = query
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase();
+
+  const rawTokens = expanded.match(/[a-z0-9]{2,}/g) ?? [];
+  const seen = new Set<string>();
+  const keywords: string[] = [];
+
+  for (const token of rawTokens) {
+    if (QUERY_STOPWORDS.has(token)) continue;
+    if (!seen.has(token)) {
+      seen.add(token);
+      keywords.push(token);
+    }
+  }
+
+  // Fallback to raw alphanumeric tokens if all words were filtered as stopwords
+  if (keywords.length === 0) {
+    for (const token of query.toLowerCase().match(/[a-z0-9]{2,}/g) ?? []) {
+      if (!seen.has(token)) {
+        seen.add(token);
+        keywords.push(token);
+      }
+    }
+  }
+
+  return keywords.slice(0, 12);
+}
+
+function tokenizeIdentifier(value: string): string[] {
+  return value
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .match(/[a-z0-9]{2,}/g) ?? [];
+}
+
+function countKeywordHits(text: string, keywords: string[]): number {
+  if (keywords.length === 0) return 0;
+  const tokens = new Set(tokenizeIdentifier(text));
+  const lower = text.toLowerCase();
+  let hits = 0;
+  for (const kw of keywords) {
+    if (tokens.has(kw) || (kw.length >= 3 && lower.includes(kw))) {
+      hits += 1;
+    }
+  }
+  return hits;
+}
+
 export interface RankImpactSymbolsInput {
   symbols: SymbolNode[];
   query: string;
+  keywords?: string[];
   entryFiles: string[];
   ftsOrderedIds: string[];
   symbolDistances?: Record<string, number>;
@@ -29,7 +147,7 @@ export interface RankImpactSymbolsInput {
   coChangeSuggestions: CoChangeSuggestion[];
 }
 
-/** Rank symbols using hybrid FTS5 BM25 order, hop distance, co-change weight, and architectural role. */
+/** Rank symbols using hybrid FTS5 BM25 order, task keyword matches, hop distance, co-change weight, and architectural role. */
 export function rankImpactSymbols(params: RankImpactSymbolsInput): SymbolNode[] {
   const entryFileSet = new Set(params.entryFiles);
   const ftsRankIndex = new Map(params.ftsOrderedIds.map((id, idx) => [id, idx]));
@@ -60,7 +178,7 @@ export function rankImpactSymbols(params: RankImpactSymbolsInput): SymbolNode[] 
   }
 
   const normalizedQuery = params.query.trim().toLowerCase();
-  const queryTokens = normalizedQuery.match(/[a-z0-9_]+/g) ?? [];
+  const queryTokens = params.keywords ?? extractQueryKeywords(params.query);
 
   const scoreSymbol = (sym: SymbolNode): number => {
     let score = 0;
@@ -76,11 +194,11 @@ export function rankImpactSymbols(params: RankImpactSymbolsInput): SymbolNode[] 
 
     const symNameLower = sym.name.toLowerCase();
     if (symNameLower === normalizedQuery) {
-      score += 10;
-    } else if (
-      queryTokens.some((token) => symNameLower === token || symNameLower.includes(token))
-    ) {
-      score += 6;
+      score += 12;
+    } else {
+      const nameHits = countKeywordHits(sym.name, queryTokens);
+      const pathHits = countKeywordHits(sym.filePath, queryTokens);
+      score += Math.min(18, nameHits * 6 + pathHits * 3);
     }
 
     // 2. Hop distance decay (closer hops keep highest priority under tight Token Guard)
@@ -129,8 +247,16 @@ export interface QueryImpactSubgraphInput {
   maxTokens?: number;
 }
 
+export interface MatchedFlowHint {
+  id: string;
+  name: string;
+  domain: string;
+}
+
 export interface QueryImpactSubgraphOutput {
   query: string;
+  matchedKeywords: string[];
+  matchedFlows: MatchedFlowHint[];
   seedSymbolIds: string[];
   files: string[];
   symbols: SymbolNode[];
@@ -156,9 +282,15 @@ export class QueryImpactSubgraphUseCase {
     const depth = Math.max(1, Math.min(5, input.depth ?? DEFAULT_BFS_DEPTH));
     const maxTokens = Math.max(200, input.maxTokens ?? DEFAULT_MAX_TOKENS);
     const entryFiles = input.entryFiles ?? [];
+    const matchedKeywords = extractQueryKeywords(query);
 
     try {
-      const allFiles = await this.graphRepository.getFiles();
+      const [allFiles, allSymbols, allDbEntities, allFlows] = await Promise.all([
+        this.graphRepository.getFiles(),
+        this.graphRepository.getAllSymbols(),
+        this.graphRepository.getDbEntities(),
+        this.graphRepository.getBusinessFlows(),
+      ]);
       const fileMetaMap = new Map(allFiles.map((f) => [f.path, f]));
 
       // Filter legacy_ignore files upfront for entry files
@@ -173,7 +305,10 @@ export class QueryImpactSubgraphUseCase {
         }
       }
 
-      const ftsMatches = await this.graphRepository.searchSymbolsFts(query, 25);
+      // 1. SQLite FTS5 search using both raw query and extracted keywords
+      const ftsSearchQuery =
+        matchedKeywords.length > 0 ? `${query} ${matchedKeywords.join(' ')}` : query;
+      const ftsMatches = await this.graphRepository.searchSymbolsFts(ftsSearchQuery, 25);
       const activeFtsMatches = ftsMatches.filter((sym) => {
         const meta = fileMetaMap.get(sym.filePath);
         if (meta?.isLegacy) {
@@ -183,13 +318,85 @@ export class QueryImpactSubgraphUseCase {
         return true;
       });
 
-      const entrySymbols =
-        activeEntryFiles.length > 0
-          ? await this.graphRepository.getSymbolsByFiles(activeEntryFiles)
+      // 2. Task-aware split-identifier matching (handles camelCase, paths, routes, DB entities, and flows)
+      const keywordMatchedSymbols =
+        matchedKeywords.length > 0
+          ? allSymbols
+              .map((sym) => {
+                if (fileMetaMap.get(sym.filePath)?.isLegacy) return null;
+                const hits =
+                  countKeywordHits(sym.name, matchedKeywords) * 2 +
+                  countKeywordHits(sym.filePath, matchedKeywords) +
+                  countKeywordHits(sym.signature, matchedKeywords);
+                return hits > 0 ? { sym, hits } : null;
+              })
+              .filter((item): item is { sym: SymbolNode; hits: number } => item !== null)
+              .sort((a, b) => b.hits - a.hits)
+              .slice(0, 15)
+              .map((item) => item.sym)
           : [];
 
+      const matchedDbEntities =
+        matchedKeywords.length > 0
+          ? allDbEntities.filter(
+              (entity) =>
+                countKeywordHits(
+                  `${entity.tableName} ${entity.columns.map((c) => c.name).join(' ')}`,
+                  matchedKeywords,
+                ) > 0,
+            )
+          : [];
+
+      const matchedFlows: MatchedFlowHint[] = [];
+      const flowSeedFiles: string[] = [];
+      const flowSeedSymbolIds: string[] = [];
+      if (matchedKeywords.length > 0) {
+        for (const flow of allFlows) {
+          const hits = countKeywordHits(
+            `${flow.name} ${flow.domain} ${flow.summary} ${flow.pathNodes.join(' ')}`,
+            matchedKeywords,
+          );
+          if (hits > 0) {
+            matchedFlows.push({ id: flow.id, name: flow.name, domain: flow.domain });
+            if (flow.entryPointId) {
+              flowSeedSymbolIds.push(flow.entryPointId);
+            }
+            for (const nodePath of flow.pathNodes) {
+              if (!nodePath.startsWith('db::') && !nodePath.startsWith('route::')) {
+                const fileOnly = nodePath.split('::')[0] ?? nodePath;
+                if (!fileMetaMap.get(fileOnly)?.isLegacy) {
+                  flowSeedFiles.push(fileOnly);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      const dbSeedSymbolIds = matchedDbEntities
+        .map((d) => d.mappedSymbolId ?? `db::${d.tableName}`)
+        .filter(Boolean);
+
+      const entryFileCandidates = Array.from(new Set([...activeEntryFiles, ...flowSeedFiles]));
+      const entrySymbols =
+        entryFileCandidates.length > 0
+          ? await this.graphRepository.getSymbolsByFiles(entryFileCandidates)
+          : [];
+
+      const orderedFtsAndKeywordIds = Array.from(
+        new Set([
+          ...activeFtsMatches.map((s) => s.id),
+          ...keywordMatchedSymbols.map((s) => s.id),
+        ]),
+      );
+
       const seedSymbolIds = Array.from(
-        new Set([...entrySymbols.map((s) => s.id), ...activeFtsMatches.map((s) => s.id)]),
+        new Set([
+          ...entrySymbols.map((s) => s.id),
+          ...orderedFtsAndKeywordIds,
+          ...flowSeedSymbolIds,
+          ...dbSeedSymbolIds,
+        ]),
       );
 
       const traversal = await this.graphRepository.traverseSubgraphBfs(seedSymbolIds, depth, {
@@ -197,7 +404,7 @@ export class QueryImpactSubgraphUseCase {
       });
       excludedLegacyFilesCount += traversal.excludedLegacyFilesCount;
 
-      const visitedFileSet = new Set<string>([...activeEntryFiles, ...traversal.visitedFiles]);
+      const visitedFileSet = new Set<string>([...entryFileCandidates, ...traversal.visitedFiles]);
       const strongCoChanges = await this.graphRepository.getStrongCoChanges(
         [...visitedFileSet],
         CO_CHANGE_MIN_CONFIDENCE,
@@ -231,6 +438,7 @@ export class QueryImpactSubgraphUseCase {
       for (const sym of [
         ...entrySymbols,
         ...activeFtsMatches,
+        ...keywordMatchedSymbols,
         ...traversal.symbols,
         ...extraCoChangeSymbols,
       ]) {
@@ -251,20 +459,24 @@ export class QueryImpactSubgraphUseCase {
         }
       }
 
-      const allDbEntities = await this.graphRepository.getDbEntities();
+      const matchedDbNameSet = new Set(matchedDbEntities.map((d) => d.tableName));
       const relevantDbEntities = allDbEntities.filter(
-        (entity) => !entity.mappedSymbolId || symbolById.has(entity.mappedSymbolId),
+        (entity) =>
+          matchedDbNameSet.has(entity.tableName) ||
+          !entity.mappedSymbolId ||
+          symbolById.has(entity.mappedSymbolId),
       );
 
-      // Hybrid ranking: combine FTS5 BM25 rank, BFS hop distance, co-change confidence, and roleTag
+      // Hybrid ranking: combine FTS5 BM25 rank, task keywords, BFS hop distance, co-change confidence, and roleTag
       const sortedCoChanges = [...coChangeSuggestions].sort(
         (a, b) => b.confidenceScore - a.confidenceScore,
       );
       const rankedSymbols = rankImpactSymbols({
         symbols: [...symbolById.values()],
         query,
-        entryFiles: activeEntryFiles,
-        ftsOrderedIds: activeFtsMatches.map((s) => s.id),
+        keywords: matchedKeywords,
+        entryFiles: entryFileCandidates,
+        ftsOrderedIds: orderedFtsAndKeywordIds,
         symbolDistances: traversal.symbolDistances,
         edges: traversal.edges,
         fileMetaMap,
@@ -291,6 +503,8 @@ export class QueryImpactSubgraphUseCase {
 
       return ok({
         query,
+        matchedKeywords,
+        matchedFlows: matchedFlows.slice(0, 8),
         seedSymbolIds,
         files: retainedFiles,
         symbols: guarded.symbols,

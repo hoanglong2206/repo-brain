@@ -372,4 +372,91 @@ describe('QueryImpactSubgraphUseCase', () => {
       ),
     ).toBe(true);
   });
+
+  it('extracts keywords from natural-language task descriptions to trace camelCase symbols and DB entities', async () => {
+    const repo = new InMemoryGraphRepository();
+    const now = new Date().toISOString();
+
+    repo.files = [
+      {
+        path: 'src/consent/CorpConsentWorkflowController.ts',
+        lang: 'typescript',
+        contentHash: 'c1',
+        roleTag: 'controller',
+        isLegacy: false,
+        hotspotScore: 0.1,
+        updatedAt: now,
+      },
+      {
+        path: 'src/consent/consent-workflow-service.ts',
+        lang: 'typescript',
+        contentHash: 's1',
+        roleTag: 'service',
+        isLegacy: false,
+        hotspotScore: 0.2,
+        updatedAt: now,
+      },
+    ];
+
+    repo.symbols = [
+      {
+        id: 'src/consent/CorpConsentWorkflowController.ts::submitWorkflow',
+        filePath: 'src/consent/CorpConsentWorkflowController.ts',
+        name: 'CorpConsentWorkflowController.submitWorkflow',
+        kind: 'method',
+        signature: 'submitWorkflow(req: Request): Promise<void>',
+        startLine: 10,
+        endLine: 30,
+        exported: true,
+      },
+      {
+        id: 'src/consent/consent-workflow-service.ts::approveConsent',
+        filePath: 'src/consent/consent-workflow-service.ts',
+        name: 'approveConsent',
+        kind: 'function',
+        signature: 'export function approveConsent(id: string): Promise<boolean>',
+        startLine: 1,
+        endLine: 20,
+        exported: true,
+      },
+    ];
+
+    repo.edges = [
+      {
+        sourceId: 'src/consent/CorpConsentWorkflowController.ts::submitWorkflow',
+        targetId: 'src/consent/consent-workflow-service.ts::approveConsent',
+        edgeType: 'CALLS',
+        weight: 1,
+      },
+    ];
+
+    repo.dbEntities = [
+      {
+        tableName: 'consent_workflows',
+        schemaName: 'public',
+        columns: [{ name: 'id', type: 'uuid', nullable: false, isPrimaryKey: true }],
+        relations: [],
+        mappedSymbolId: 'src/consent/consent-workflow-service.ts::approveConsent',
+      },
+    ];
+
+    const useCase = new QueryImpactSubgraphUseCase(repo);
+    const result = await useCase.execute({
+      query: 'Fix validation bug in consent workflow when submitting approval',
+      depth: 2,
+      maxTokens: 6000,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.value.matchedKeywords).toEqual(
+      expect.arrayContaining(['validation', 'consent', 'workflow']),
+    );
+    expect(result.value.matchedKeywords).not.toContain('fix');
+    expect(result.value.symbols.map((s) => s.name)).toEqual(
+      expect.arrayContaining(['CorpConsentWorkflowController.submitWorkflow', 'approveConsent']),
+    );
+    expect(result.value.dbEntities.map((d) => d.tableName)).toContain('consent_workflows');
+  });
 });

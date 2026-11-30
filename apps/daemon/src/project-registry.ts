@@ -8,7 +8,6 @@ import { GitIntelligenceMiner } from '@repo-brain/analyzer-git';
 import { SharedContextCompiler } from '@repo-brain/context-compiler';
 import {
   CompileContextPackUseCase,
-  ProposeLearnedRuleUseCase,
   QueryImpactSubgraphUseCase,
   RunFullScanUseCase,
   RunIncrementalSyncUseCase,
@@ -42,7 +41,6 @@ export interface ManagedProject {
   runIncrementalSync: RunIncrementalSyncUseCase;
   queryImpactSubgraph: QueryImpactSubgraphUseCase;
   compileContextPack: CompileContextPackUseCase;
-  proposeLearnedRule: ProposeLearnedRuleUseCase;
   metadata: ProjectCachedMetadata;
 }
 
@@ -131,7 +129,6 @@ export class ProjectRegistry {
       ),
       queryImpactSubgraph: new QueryImpactSubgraphUseCase(repository),
       compileContextPack: new CompileContextPackUseCase(repository, contextCompiler),
-      proposeLearnedRule: new ProposeLearnedRuleUseCase(repository),
       metadata: loadExistingCompiledMetadata(resolvedRoot),
     };
 

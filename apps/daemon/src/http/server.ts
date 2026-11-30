@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
+import { basename, join, resolve } from 'node:path';
 import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -9,13 +12,13 @@ import {
   IncrementalSyncRequestSchema,
   InstallHooksResponseDtoSchema,
   IntegrationStatusDtoSchema,
-  ProposeLearnedRuleInputSchema,
   ProjectSummaryDtoSchema,
   QueryImpactSubgraphInputSchema,
   ResolveConflictRequestSchema,
-  ReviewLearnedRuleRequestSchema,
   TriggerScanRequestSchema,
   UpdateFlowRequestSchema,
+  ValidatePathRequestSchema,
+  ValidatePathResponseDtoSchema,
 } from '@repo-brain/contracts';
 import { z } from 'zod';
 import {
@@ -68,6 +71,105 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
       registry.listProjects().map((proj) => buildProjectSummary(proj)),
     );
     return { projects: summaries };
+  });
+
+  app.post('/projects/validate-path', async (req, reply) => {
+    const parsed = ValidatePathRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.flatten() });
+    }
+
+    const rawPath = parsed.data.projectRoot.trim();
+    if (!rawPath) {
+      return ValidatePathResponseDtoSchema.parse({
+        valid: false,
+        exists: false,
+        isDirectory: false,
+        resolvedPath: '',
+        projectName: '',
+        isGitRepo: false,
+        currentBranch: null,
+        hasPackageJson: false,
+        hasPomXml: false,
+        hasPrismaSchema: false,
+        alreadyInitialized: false,
+        reason: 'Please enter a repository directory path.',
+      });
+    }
+
+    const resolvedPath = resolve(rawPath);
+    let isDirectory: boolean;
+    try {
+      const info = await stat(resolvedPath);
+      isDirectory = info.isDirectory();
+    } catch {
+      return ValidatePathResponseDtoSchema.parse({
+        valid: false,
+        exists: false,
+        isDirectory: false,
+        resolvedPath,
+        projectName: basename(resolvedPath) || resolvedPath,
+        isGitRepo: false,
+        currentBranch: null,
+        hasPackageJson: false,
+        hasPomXml: false,
+        hasPrismaSchema: false,
+        alreadyInitialized: false,
+        reason: `Directory does not exist: ${resolvedPath}`,
+      });
+    }
+
+    if (!isDirectory) {
+      return ValidatePathResponseDtoSchema.parse({
+        valid: false,
+        exists: true,
+        isDirectory: false,
+        resolvedPath,
+        projectName: basename(resolvedPath) || resolvedPath,
+        isGitRepo: false,
+        currentBranch: null,
+        hasPackageJson: false,
+        hasPomXml: false,
+        hasPrismaSchema: false,
+        alreadyInitialized: false,
+        reason: 'The specified path is a file, not a directory.',
+      });
+    }
+
+    const gitDir = join(resolvedPath, '.git');
+    const isGitRepo = existsSync(gitDir);
+    let currentBranch: string | null = null;
+    if (isGitRepo) {
+      try {
+        const headRaw = await readFile(join(gitDir, 'HEAD'), 'utf8');
+        const refMatch = /^ref:\s*refs\/heads\/(.+)$/.exec(headRaw.trim());
+        currentBranch = refMatch?.[1]?.trim() ?? headRaw.trim().slice(0, 12);
+      } catch {
+        currentBranch = null;
+      }
+    }
+
+    const hasPackageJson = existsSync(join(resolvedPath, 'package.json'));
+    const hasPomXml = existsSync(join(resolvedPath, 'pom.xml'));
+    const hasPrismaSchema = existsSync(join(resolvedPath, 'prisma', 'schema.prisma'));
+    const alreadyInitialized =
+      existsSync(join(resolvedPath, '.repo-brain', 'local', 'graph.sqlite')) ||
+      existsSync(join(resolvedPath, '.repo-brain', 'shared'));
+
+    return ValidatePathResponseDtoSchema.parse({
+      valid: true,
+      exists: true,
+      isDirectory: true,
+      resolvedPath,
+      projectName: basename(resolvedPath) || resolvedPath,
+      isGitRepo,
+      currentBranch,
+      hasPackageJson,
+      hasPomXml,
+      hasPrismaSchema,
+      alreadyInitialized,
+      reason: null,
+    });
   });
 
   app.post('/projects/scan', async (req, reply) => {
@@ -313,71 +415,6 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     return result.value;
   });
 
-  app.get<{ Params: { id: string } }>('/projects/:id/learned-rules', async (req, reply) => {
-    const project = registry.getProjectById(req.params.id);
-    if (!project) return reply.status(404).send({ error: 'Project not found' });
-
-    const rules = await project.repository.getLearnedRules();
-    return { rules };
-  });
-
-  app.post<{ Params: { id: string } }>('/projects/:id/learned-rules', async (req, reply) => {
-    const project = registry.getProjectById(req.params.id);
-    if (!project) return reply.status(404).send({ error: 'Project not found' });
-
-    const parsed = ProposeLearnedRuleInputSchema.safeParse(req.body);
-    if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
-
-    const result = await project.proposeLearnedRule.execute(parsed.data);
-    if (!result.ok) return reply.status(400).send({ error: result.error.message });
-    return { rule: result.value, queuedForReview: true };
-  });
-
-  app.patch<{ Params: { id: string; ruleId: string } }>(
-    '/projects/:id/learned-rules/:ruleId',
-    async (req, reply) => {
-      const project = registry.getProjectById(req.params.id);
-      if (!project) return reply.status(404).send({ error: 'Project not found' });
-
-      const parsed = ReviewLearnedRuleRequestSchema.safeParse(req.body);
-      if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
-
-      const updated = await project.repository.updateLearnedRuleStatus(
-        req.params.ruleId,
-        parsed.data.status,
-        parsed.data.scopeGlob,
-        {
-          title: parsed.data.title,
-          ruleText: parsed.data.ruleText,
-        },
-      );
-      if (!updated) return reply.status(404).send({ error: 'Rule not found' });
-
-      if (parsed.data.status === 'approved') {
-        await project.compileContextPack.execute({
-          projectRoot: project.rootPath,
-          projectName: project.name,
-          architectureOverview: project.metadata.architectureSummary,
-          domainGlossary: project.metadata.domainGlossary,
-          namingRules: project.metadata.namingRules,
-          gitRules: project.metadata.gitRules,
-          exemplars: project.metadata.exemplars,
-          verificationProfiles: project.metadata.verificationProfiles,
-        });
-      }
-
-      wsHub.broadcast({
-        type: 'learned-rule:updated',
-        projectId: project.id,
-        ruleId: updated.id,
-        status: updated.status,
-        timestamp: new Date().toISOString(),
-      });
-
-      return { rule: updated };
-    },
-  );
-
   app.get<{ Params: { id: string }; Querystring: { filePath?: string } }>(
     '/projects/:id/symbols',
     async (req, reply) => {
@@ -458,7 +495,6 @@ async function buildProjectSummary(project: ManagedProject) {
     edgesCount: stats.edgesCount,
     flowsCount: stats.flowsCount,
     pendingConflictsCount: stats.pendingConflictsCount,
-    pendingRulesCount: stats.pendingRulesCount,
     syncState,
     compiledAt: project.metadata.compiledAt,
   });

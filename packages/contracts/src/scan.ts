@@ -47,3 +47,24 @@ export const SyncResultDtoSchema = z.object({
   durationMs: z.number().nonnegative(),
 });
 export type SyncResultDto = z.infer<typeof SyncResultDtoSchema>;
+
+export const ValidatePathRequestSchema = z.object({
+  projectRoot: z.string(),
+});
+export type ValidatePathRequest = z.infer<typeof ValidatePathRequestSchema>;
+
+export const ValidatePathResponseDtoSchema = z.object({
+  valid: z.boolean(),
+  exists: z.boolean(),
+  isDirectory: z.boolean(),
+  resolvedPath: z.string(),
+  projectName: z.string(),
+  isGitRepo: z.boolean(),
+  currentBranch: z.string().nullable(),
+  hasPackageJson: z.boolean(),
+  hasPomXml: z.boolean(),
+  hasPrismaSchema: z.boolean(),
+  alreadyInitialized: z.boolean(),
+  reason: z.string().nullable(),
+});
+export type ValidatePathResponseDto = z.infer<typeof ValidatePathResponseDtoSchema>;

@@ -3,7 +3,6 @@ import {
   CodeEdgeDtoSchema,
   DbEntityDtoSchema,
   SymbolNodeDtoSchema,
-  LearnedRuleDtoSchema,
 } from './graph.js';
 import { ExemplarEntrySchema, VerificationProfileEntrySchema } from './context-pack.js';
 
@@ -15,7 +14,6 @@ export type GetProjectPlaybookInput = z.infer<typeof GetProjectPlaybookInputSche
 export const GetProjectPlaybookOutputSchema = z.object({
   projectRoot: z.string(),
   playbookMarkdown: z.string(),
-  learnedRulesMarkdown: z.string(),
   domains: z.array(z.string()),
   compiledAt: z.string().nullable(),
 });
@@ -43,8 +41,17 @@ export const CoChangeSuggestionSchema = z.object({
 });
 export type CoChangeSuggestion = z.infer<typeof CoChangeSuggestionSchema>;
 
+export const MatchedFlowHintSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  domain: z.string(),
+});
+export type MatchedFlowHint = z.infer<typeof MatchedFlowHintSchema>;
+
 export const QueryImpactSubgraphOutputSchema = z.object({
   query: z.string(),
+  matchedKeywords: z.array(z.string()).optional(),
+  matchedFlows: z.array(MatchedFlowHintSchema).optional(),
   seedSymbolIds: z.array(z.string()),
   files: z.array(z.string()),
   symbols: z.array(SymbolNodeDtoSchema),
@@ -80,16 +87,3 @@ export const GetVerificationProfileOutputSchema = z.object({
   matchedProfiles: z.array(VerificationProfileEntrySchema),
 });
 export type GetVerificationProfileOutput = z.infer<typeof GetVerificationProfileOutputSchema>;
-
-export const ProposeLearnedRuleInputSchema = z.object({
-  prContext: z.string().min(1),
-  reviewComment: z.string().min(1),
-  suggestedScope: z.string().min(1),
-});
-export type ProposeLearnedRuleInput = z.infer<typeof ProposeLearnedRuleInputSchema>;
-
-export const ProposeLearnedRuleOutputSchema = z.object({
-  rule: LearnedRuleDtoSchema,
-  queuedForReview: z.boolean(),
-});
-export type ProposeLearnedRuleOutput = z.infer<typeof ProposeLearnedRuleOutputSchema>;

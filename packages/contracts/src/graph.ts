@@ -119,20 +119,6 @@ export const ConflictItemDtoSchema = z.object({
 });
 export type ConflictItemDto = z.infer<typeof ConflictItemDtoSchema>;
 
-export const LearnedRuleStatusSchema = z.enum(['pending', 'approved', 'rejected']);
-export type LearnedRuleStatus = z.infer<typeof LearnedRuleStatusSchema>;
-
-export const LearnedRuleDtoSchema = z.object({
-  id: z.string(),
-  title: z.string(),
-  ruleText: z.string(),
-  scopeGlob: z.string(),
-  status: LearnedRuleStatusSchema,
-  sourcePr: z.string(),
-  createdAt: z.string(),
-});
-export type LearnedRuleDto = z.infer<typeof LearnedRuleDtoSchema>;
-
 export const SyncStateDtoSchema = z.object({
   repoId: z.string(),
   currentBranch: z.string(),

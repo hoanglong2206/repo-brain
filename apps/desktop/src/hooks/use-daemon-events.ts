@@ -32,8 +32,7 @@ export function useDaemonEvents(): void {
           if (
             event.type === 'scan:completed' ||
             event.type === 'sync:completed' ||
-            event.type === 'compile:completed' ||
-            event.type === 'learned-rule:updated'
+            event.type === 'compile:completed'
           ) {
             void appQueryClient.invalidateQueries();
           }

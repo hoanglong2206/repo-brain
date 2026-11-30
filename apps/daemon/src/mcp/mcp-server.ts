@@ -8,7 +8,6 @@ import {
   GetGoldenExemplarsOutputSchema,
   GetProjectPlaybookOutputSchema,
   GetVerificationProfileOutputSchema,
-  ProposeLearnedRuleOutputSchema,
   QueryImpactSubgraphOutputSchema,
 } from '@repo-brain/contracts';
 import type { ManagedProject, ProjectRegistry } from '../project-registry.js';
@@ -27,7 +26,7 @@ export function createRepoBrainMcpServer(
 
   server.tool(
     'get_project_playbook',
-    'Read compiled architecture playbook, domain glossary, and approved learned rules for the target repository.',
+    'Read compiled architecture playbook, domain glossary, and verified flows for the target repository.',
     {
       domains: z.array(z.string()).optional(),
     },
@@ -36,7 +35,6 @@ export function createRepoBrainMcpServer(
       const project = getProject();
       const sharedDir = join(project.rootPath, '.repo-brain', 'shared');
       const playbookPath = join(sharedDir, 'PLAYBOOK.md');
-      const rulesPath = join(sharedDir, 'LEARNED_RULES.md');
 
       let playbookMarkdown = existsSync(playbookPath)
         ? readFileSync(playbookPath, 'utf8')
@@ -54,17 +52,12 @@ export function createRepoBrainMcpServer(
         }
       }
 
-      const learnedRulesMarkdown = existsSync(rulesPath)
-        ? readFileSync(rulesPath, 'utf8')
-        : '*(No compiled learned rules yet.)*';
-
       const flows = await project.repository.getBusinessFlows();
       const availableDomains = Array.from(new Set(flows.map((f) => f.domain)));
 
       const payload = GetProjectPlaybookOutputSchema.parse({
         projectRoot: project.rootPath,
         playbookMarkdown,
-        learnedRulesMarkdown,
         domains: domains ?? availableDomains,
         compiledAt: project.metadata.compiledAt,
       });
@@ -188,48 +181,6 @@ export function createRepoBrainMcpServer(
       });
 
       logger.info({ component: 'daemon.mcp', tool: 'get_verification_profile', correlationId });
-      return {
-        content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
-      };
-    },
-  );
-
-  server.tool(
-    'propose_learned_rule',
-    'Queue a new rule learned from a PR review comment into Pending Rules for human approval on the Desktop UI.',
-    {
-      prContext: z.string().min(1),
-      reviewComment: z.string().min(1),
-      suggestedScope: z.string().min(1),
-    },
-    async ({ prContext, reviewComment, suggestedScope }) => {
-      const correlationId = createCorrelationId('mcp');
-      const project = getProject();
-      const result = await project.proposeLearnedRule.execute({
-        prContext,
-        reviewComment,
-        suggestedScope,
-      });
-
-      if (!result.ok) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: result.error.message }],
-        };
-      }
-
-      const payload = ProposeLearnedRuleOutputSchema.parse({
-        rule: result.value,
-        queuedForReview: true,
-      });
-
-      logger.info({
-        component: 'daemon.mcp',
-        tool: 'propose_learned_rule',
-        correlationId,
-        ruleId: payload.rule.id,
-      });
-
       return {
         content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
       };

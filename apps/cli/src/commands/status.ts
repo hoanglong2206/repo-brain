@@ -38,7 +38,7 @@ export async function runStatusCommand(
       );
       if (current) {
         console.log(
-          `Indexed Graph: ${current.filesCount} files, ${current.symbolsCount} symbols, ${current.flowsCount} flows, pendingRules=${current.pendingRulesCount}`,
+          `Indexed Graph: ${current.filesCount} files, ${current.symbolsCount} symbols, ${current.flowsCount} flows`,
         );
       }
     }

@@ -2,7 +2,6 @@ import { z } from 'zod';
 import {
   BusinessFlowDtoSchema,
   ConflictResolutionSchema,
-  LearnedRuleStatusSchema,
   SyncStateDtoSchema,
 } from './graph.js';
 
@@ -24,7 +23,6 @@ export const ProjectSummaryDtoSchema = z.object({
   edgesCount: z.number().int().nonnegative(),
   flowsCount: z.number().int().nonnegative(),
   pendingConflictsCount: z.number().int().nonnegative(),
-  pendingRulesCount: z.number().int().nonnegative(),
   syncState: SyncStateDtoSchema.nullable(),
   compiledAt: z.string().nullable(),
 });
@@ -50,16 +48,6 @@ export const UpdateFlowRequestSchema = z.object({
   verified: z.boolean().optional(),
 });
 export type UpdateFlowRequest = z.infer<typeof UpdateFlowRequestSchema>;
-
-export const ReviewLearnedRuleRequestSchema = z.object({
-  status: LearnedRuleStatusSchema.refine((s) => s === 'approved' || s === 'rejected', {
-    message: 'Status must be approved or rejected',
-  }),
-  scopeGlob: z.string().min(1).optional(),
-  title: z.string().min(1).optional(),
-  ruleText: z.string().min(1).optional(),
-});
-export type ReviewLearnedRuleRequest = z.infer<typeof ReviewLearnedRuleRequestSchema>;
 
 export const FlowsResponseDtoSchema = z.object({
   flows: z.array(BusinessFlowDtoSchema),
@@ -146,13 +134,6 @@ export const DaemonWsEventSchema = z.discriminatedUnion('type', [
     type: z.literal('compile:completed'),
     projectId: z.string(),
     generatedFiles: z.array(z.string()),
-    timestamp: z.string(),
-  }),
-  z.object({
-    type: z.literal('learned-rule:updated'),
-    projectId: z.string(),
-    ruleId: z.string(),
-    status: LearnedRuleStatusSchema,
     timestamp: z.string(),
   }),
 ]);
