@@ -1,8 +1,8 @@
 import { useMemo } from 'react';
 import { Background, Controls, MiniMap, ReactFlow } from '@xyflow/react';
-import { AlertTriangle, Cpu, Database, GitBranch } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Cpu, Database, FileCode2, GitBranch, Workflow } from 'lucide-react';
 import type { QueryImpactSubgraphOutput } from '@repo-brain/contracts';
-import { CodePreviewPanel, MetricCard } from '@/component/shared';
+import { CodePreviewPanel, GraphNodeCard, MetricCard } from '@/component/shared';
 import {
   Badge,
   Card,
@@ -16,6 +16,10 @@ import {
 } from '@/component/ui';
 import { buildImpactSubgraphLayout } from '../../services/impact-simulator.service';
 
+const IMPACT_NODE_TYPES = {
+  graphNode: GraphNodeCard,
+};
+
 export interface ImpactResultsPanelProps {
   data: QueryImpactSubgraphOutput;
 }
@@ -23,16 +27,72 @@ export interface ImpactResultsPanelProps {
 export function ImpactResultsPanel({ data }: ImpactResultsPanelProps) {
   const subgraph = useMemo(() => buildImpactSubgraphLayout(data), [data]);
   const rawJson = useMemo(() => JSON.stringify(data, null, 2), [data]);
+  const matchedKeywords = data.matchedKeywords ?? [];
+  const matchedFlows = data.matchedFlows ?? [];
 
   return (
     <Tabs defaultValue="overview" className="space-y-4">
       <TabsList>
-        <TabsTrigger value="overview">Overview &amp; Symbols</TabsTrigger>
+        <TabsTrigger value="overview">Overview &amp; Trace</TabsTrigger>
         <TabsTrigger value="subgraph">Subgraph Visual ({subgraph.nodes.length})</TabsTrigger>
         <TabsTrigger value="raw">MCP Raw Payload</TabsTrigger>
       </TabsList>
 
       <TabsContent value="overview" className="space-y-4">
+        <Card className="py-4 gap-3">
+          <CardHeader className="pb-1">
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <Workflow className="h-4 w-4 text-indigo-400" />
+              Task Impact Trace Pipeline
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline" className="border-indigo-700 text-indigo-300">
+                1. Seeds ({data.seedSymbolIds.length})
+              </Badge>
+              <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
+              <Badge variant="outline" className="border-sky-700 text-sky-300">
+                2. Impacted Files ({data.files.length})
+              </Badge>
+              <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
+              <Badge variant="outline" className="border-emerald-700 text-emerald-300">
+                3. Symbols ({data.symbols.length}) &amp; DB ({data.dbEntities.length})
+              </Badge>
+              <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
+              <Badge variant="outline" className="border-amber-700 text-amber-300">
+                4. Co-Change ({data.coChangeSuggestions.length}) &amp; Hotspots ({data.hotspotWarnings.length})
+              </Badge>
+            </div>
+
+            {matchedKeywords.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-muted-foreground">Extracted Keywords:</span>
+                {matchedKeywords.map((kw) => (
+                  <Badge key={kw} variant="secondary" className="font-mono text-[11px]">
+                    {kw}
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
+
+            {matchedFlows.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-muted-foreground">Matched Flows:</span>
+                {matchedFlows.map((flow) => (
+                  <Badge
+                    key={flow.id}
+                    variant="outline"
+                    className="border-indigo-600/60 bg-indigo-950/40 text-indigo-200"
+                  >
+                    {flow.name} ({flow.domain})
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+
         <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
           <MetricCard
             label="Token Budget Used"
@@ -130,13 +190,34 @@ export function ImpactResultsPanel({ data }: ImpactResultsPanelProps) {
 
         <Card className="py-4 gap-2">
           <CardHeader className="pb-1">
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <FileCode2 className="h-4 w-4 text-sky-400" />
+              Impacted Files ({data.files.length})
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-1.5">
+            {data.files.map((filePath) => (
+              <Badge key={filePath} variant="outline" className="font-mono text-[11px]">
+                {filePath}
+              </Badge>
+            ))}
+            {data.files.length === 0 ? (
+              <span className="text-xs text-muted-foreground">
+                No files matched this task description.
+              </span>
+            ) : null}
+          </CardContent>
+        </Card>
+
+        <Card className="py-4 gap-2">
+          <CardHeader className="pb-1">
             <CardTitle className="text-sm">Retained Symbols ({data.symbols.length})</CardTitle>
           </CardHeader>
           <CardContent>
             <div className="max-h-72 divide-y divide-border overflow-y-auto">
               {data.symbols.map((sym) => (
                 <div key={sym.id} className="py-2 text-xs">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Badge variant="secondary">{sym.kind}</Badge>
                     <span className="font-semibold text-foreground">{sym.name}</span>
                     <span className="font-mono text-muted-foreground">{sym.filePath}</span>
@@ -166,12 +247,18 @@ export function ImpactResultsPanel({ data }: ImpactResultsPanelProps) {
           </Badge>
         </div>
 
-        <Card className="h-[460px] overflow-hidden p-0">
+        <Card className="h-[500px] overflow-hidden p-0">
           {subgraph.nodes.length > 0 ? (
-            <ReactFlow nodes={subgraph.nodes} edges={subgraph.edges} fitView>
+            <ReactFlow
+              nodes={subgraph.nodes}
+              edges={subgraph.edges}
+              nodeTypes={IMPACT_NODE_TYPES}
+              fitView
+              fitViewOptions={{ padding: 0.25 }}
+            >
               <Background color="#1e293b" gap={18} />
               <Controls />
-              <MiniMap nodeColor="#4f46e5" maskColor="rgba(2,6,23,0.75)" />
+              <MiniMap nodeColor="#4f46e5" maskColor="rgba(2,6,23,0.78)" />
             </ReactFlow>
           ) : (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">

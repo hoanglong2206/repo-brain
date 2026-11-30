@@ -58,7 +58,7 @@ export function buildImpactSubgraphLayout(data: QueryImpactSubgraphOutput): Impa
 
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir: 'LR', nodesep: 36, ranksep: 100 });
+  g.setGraph({ rankdir: 'LR', nodesep: 44, ranksep: 108 });
 
   const roleCounts = {
     seed: 0,
@@ -117,9 +117,10 @@ export function buildImpactSubgraphLayout(data: QueryImpactSubgraphOutput): Impa
       color = '#bae6fd';
     }
 
-    g.setNode(key, { width: 240, height: 60 });
+    g.setNode(key, { width: 252, height: 92 });
     return {
       id: key,
+      type: 'graphNode',
       position: { x: 0, y: 0 },
       data: {
         label: tags.length > 0 ? `[${tags.join(' | ')}] ${key}` : key,
@@ -129,9 +130,7 @@ export function buildImpactSubgraphLayout(data: QueryImpactSubgraphOutput): Impa
         border,
         color,
         borderRadius: 10,
-        fontSize: 11,
-        padding: 10,
-        width: 240,
+        width: 252,
       },
     };
   });
@@ -193,7 +192,7 @@ export function buildImpactSubgraphLayout(data: QueryImpactSubgraphOutput): Impa
     const pos = g.node(node.id) ?? { x: 0, y: 0 };
     return {
       ...node,
-      position: { x: pos.x - 120, y: pos.y - 30 },
+      position: { x: pos.x - 126, y: pos.y - 46 },
     };
   });
 
