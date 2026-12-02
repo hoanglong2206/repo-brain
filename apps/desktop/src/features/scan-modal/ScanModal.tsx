@@ -1,5 +1,4 @@
-import { AlertCircle, CheckCircle2, FolderOpen, GitBranch, Loader2, Play, Radar } from 'lucide-react';
-import type { LlmMode } from '@repo-brain/contracts';
+import { AlertCircle, CheckCircle2, FolderOpen, GitBranch, Loader2, Play, Radar, ShieldCheck } from 'lucide-react';
 import { StatusBanner } from '@/component/shared';
 import {
   Badge,
@@ -15,33 +14,10 @@ import {
 } from '@/component/ui';
 import { useScanModal } from './hooks/use-scan-modal';
 
-const LLM_MODE_OPTIONS: ReadonlyArray<{
-  value: LlmMode;
-  label: string;
-  description: string;
-}> = [
-  {
-    value: 'deterministic-only',
-    label: 'deterministic-only',
-    description: '100% Offline AST, DB & Git analysis (no external LLM calls)',
-  },
-  {
-    value: 'ollama-local',
-    label: 'ollama-local',
-    description: 'Local Ollama LLM synthesis on your machine',
-  },
-  {
-    value: 'cloud',
-    label: 'cloud',
-    description: 'Vercel AI SDK (OpenAI / Anthropic / Google)',
-  },
-];
-
 export function ScanModal() {
   const {
     open,
     projectRootInput,
-    llmMode,
     pathStatus,
     pathValidation,
     pathValidationError,
@@ -50,7 +26,6 @@ export function ScanModal() {
     scanError,
     canBrowseDirectory,
     setProjectRootInput,
-    setLlmMode,
     handleBrowseDirectory,
     handleOpenChange,
     startScan,
@@ -67,7 +42,7 @@ export function ScanModal() {
             Scan Repository
           </DialogTitle>
           <DialogDescription>
-            Enter a repository path, verify it is valid, select synthesis mode, and run Full Scan.
+            Enter a repository path, verify it is valid, and run a zero-token static Full Scan.
           </DialogDescription>
         </DialogHeader>
 
@@ -149,56 +124,16 @@ export function ScanModal() {
             </StatusBanner>
           ) : null}
 
-          <div className="space-y-2">
-            <div className="text-xs font-medium text-muted-foreground">2. Synthesis Mode</div>
-            <div
-              role="radiogroup"
-              aria-label="Synthesis Mode"
-              className="grid grid-cols-1 gap-2"
-            >
-              {LLM_MODE_OPTIONS.map((option) => {
-                const selected = llmMode === option.value;
-                const disabled = !isPathValid || isScanning;
-                return (
-                  <label
-                    key={option.value}
-                    className={`flex items-start gap-3 rounded-lg border p-3 text-xs transition ${
-                      disabled
-                        ? 'cursor-not-allowed opacity-50'
-                        : 'cursor-pointer hover:border-slate-500'
-                    } ${
-                      selected
-                        ? 'border-indigo-500/70 bg-indigo-950/35 text-foreground'
-                        : 'border-border bg-background/60 text-muted-foreground'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="scan-llm-mode"
-                      value={option.value}
-                      checked={selected}
-                      disabled={disabled}
-                      onChange={() => setLlmMode(option.value)}
-                      className="sr-only"
-                    />
-                    <span
-                      className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition ${
-                        selected
-                          ? 'border-indigo-400 bg-indigo-500/20'
-                          : 'border-slate-600 bg-background'
-                      }`}
-                    >
-                      {selected ? <span className="h-2 w-2 rounded-full bg-indigo-400" /> : null}
-                    </span>
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="font-mono text-xs font-semibold text-foreground">
-                        {option.label}
-                      </div>
-                      <div className="text-[11px] text-muted-foreground">{option.description}</div>
-                    </div>
-                  </label>
-                );
-              })}
+          <div className="flex items-start gap-3 rounded-lg border border-emerald-900/60 bg-emerald-950/25 p-3 text-xs">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+            <div className="space-y-0.5">
+              <div className="font-medium text-emerald-300">
+                Zero-Token Static Engine (<code>deterministic-only</code>)
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                100% offline AST, DB schema &amp; Git analysis — consumes 0 LLM tokens during scan.
+                Context Pack is prepared cleanly for App 2.
+              </p>
             </div>
           </div>
 

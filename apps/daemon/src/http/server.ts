@@ -15,15 +15,11 @@ import {
   IntegrationStatusDtoSchema,
   ProjectOverviewDtoSchema,
   ProjectSummaryDtoSchema,
-  QueryImpactSubgraphInputSchema,
-  ResolveConflictRequestSchema,
   TriggerScanRequestSchema,
   UpdateFlowRequestSchema,
   ValidatePathRequestSchema,
   ValidatePathResponseDtoSchema,
 } from '@repo-brain/contracts';
-import { DependencyInventoryAnalyzer, ProjectInsightBuilder } from '@repo-brain/analyzer-project';
-import { z } from 'zod';
 import {
   getProjectIntegrationStatus,
   installProjectGitHooks,
@@ -35,11 +31,6 @@ import type { ManagedProject, ProjectRegistry } from '../project-registry.js';
 import { ScanWorkerPool } from '../workers/worker-pool.js';
 import { WsProgressHub } from './ws-hub.js';
 
-const LegacyIgnoreUpdateSchema = z.object({
-  paths: z.array(z.string()).min(1),
-  isLegacy: z.boolean(),
-});
-
 export async function createDaemonServer(registry: ProjectRegistry): Promise<{
   app: FastifyInstance;
   wsHub: WsProgressHub;
@@ -47,8 +38,6 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
   const app = Fastify({ logger: false });
   const wsHub = new WsProgressHub();
   const workerPool = new ScanWorkerPool();
-  const projectInsightBuilder = new ProjectInsightBuilder();
-  const dependencyInventoryAnalyzer = new DependencyInventoryAnalyzer();
 
   await app.register(cors, { origin: true });
   await app.register(websocket);
@@ -91,32 +80,20 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     const project = registry.getProjectById(req.params.id);
     if (!project) return reply.status(404).send({ error: 'Project not found' });
 
-    const [summary, files, dependencyInventory] = await Promise.all([
+    const [summary, files] = await Promise.all([
       buildProjectSummary(project),
       project.repository.getFiles(),
-      dependencyInventoryAnalyzer.analyzeProject(project.rootPath),
     ]);
     const directoryMap = project.directoryMapBuilder.build(files);
     const directoryMapDto = DirectoryMapDtoSchema.parse({
       projectId: project.id,
       ...directoryMap,
     });
-    const insights = projectInsightBuilder.build({
-      technologyProfile: summary.technologyProfile,
-      directoryMap,
-      domainGlossary: project.metadata.domainGlossary,
-      businessFlowsCount: summary.flowsCount,
-      verificationProfiles: project.metadata.verificationProfiles,
-      dependencyInventory,
-    });
 
     return ProjectOverviewDtoSchema.parse({
       ...summary,
       architectureSummary: project.metadata.architectureSummary ?? null,
-      domainGlossary: project.metadata.domainGlossary,
       directoryMap: directoryMapDto,
-      dependencyInventory,
-      insights,
     });
   });
 
@@ -330,59 +307,6 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     };
   });
 
-  app.get<{ Params: { id: string } }>('/projects/:id/conflicts', async (req, reply) => {
-    const project = registry.getProjectById(req.params.id);
-    if (!project) return reply.status(404).send({ error: 'Project not found' });
-
-    const [conflicts, files] = await Promise.all([
-      project.repository.getConflicts(),
-      project.repository.getFiles(),
-    ]);
-
-    return {
-      conflicts,
-      namingRules: project.metadata.namingRules,
-      files: files.map((f) => ({
-        path: f.path,
-        roleTag: f.roleTag,
-        isLegacy: f.isLegacy,
-        hotspotScore: f.hotspotScore,
-      })),
-    };
-  });
-
-  app.post<{ Params: { id: string } }>('/projects/:id/conflicts/resolve', async (req, reply) => {
-    const project = registry.getProjectById(req.params.id);
-    if (!project) return reply.status(404).send({ error: 'Project not found' });
-
-    const parsed = ResolveConflictRequestSchema.safeParse(req.body);
-    if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
-
-    const resolved = await project.repository.resolveConflict(
-      parsed.data.conflictId,
-      parsed.data.resolution,
-    );
-    if (!resolved) return reply.status(404).send({ error: 'Conflict not found' });
-
-    if (parsed.data.resolution === 'mark_legacy_ignore') {
-      const targetPaths = parsed.data.markLegacyPaths ?? resolved.legacyFiles;
-      await project.repository.markFilesLegacy(targetPaths, true);
-    }
-
-    return { conflict: resolved };
-  });
-
-  app.post<{ Params: { id: string } }>('/projects/:id/legacy-ignore', async (req, reply) => {
-    const project = registry.getProjectById(req.params.id);
-    if (!project) return reply.status(404).send({ error: 'Project not found' });
-
-    const parsed = LegacyIgnoreUpdateSchema.safeParse(req.body);
-    if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
-
-    await project.repository.markFilesLegacy(parsed.data.paths, parsed.data.isLegacy);
-    return { updated: parsed.data.paths.length, isLegacy: parsed.data.isLegacy };
-  });
-
   app.post<{ Params: { id: string } }>('/projects/:id/compile', async (req, reply) => {
     const project = registry.getProjectById(req.params.id);
     if (!project) return reply.status(404).send({ error: 'Project not found' });
@@ -449,18 +373,6 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
       return { flow: updated };
     },
   );
-
-  app.post<{ Params: { id: string } }>('/projects/:id/simulate-impact', async (req, reply) => {
-    const project = registry.getProjectById(req.params.id);
-    if (!project) return reply.status(404).send({ error: 'Project not found' });
-
-    const parsed = QueryImpactSubgraphInputSchema.safeParse(req.body);
-    if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
-
-    const result = await project.queryImpactSubgraph.execute(parsed.data);
-    if (!result.ok) return reply.status(400).send({ error: result.error.message });
-    return result.value;
-  });
 
   app.get<{ Params: { id: string }; Querystring: { filePath?: string } }>(
     '/projects/:id/symbols',

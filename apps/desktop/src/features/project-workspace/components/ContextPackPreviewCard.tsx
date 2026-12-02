@@ -29,14 +29,14 @@ export function ContextPackPreviewCard({ contextPack }: ContextPackPreviewCardPr
           <FileText className="h-4 w-4 text-emerald-400" />
           Compiled Shared Context Pack (<code>.repo-brain/shared/</code>)
         </CardTitle>
-        <Badge variant="secondary">{existingCount}/6 ready</Badge>
+        <Badge variant="secondary">{existingCount}/5 ready</Badge>
       </CardHeader>
 
       <CardContent>
         {existingCount === 0 ? (
           <div className="text-sm text-muted-foreground">
-            Click <strong>Compile &amp; Lock Context Pack</strong> above to generate all 6 shared
-            files.
+            Click <strong>Compile &amp; Lock Context Pack</strong> above to generate all 5 shared
+            files for App 2.
           </div>
         ) : (
           <Tabs defaultValue={contextPack.files[0]?.fileName ?? 'PLAYBOOK.md'}>

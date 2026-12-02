@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { CheckCircle2, Cpu, Plug, Server } from 'lucide-react';
-import type { LlmMode } from '@repo-brain/contracts';
 import { CodePreviewPanel, PageHeader } from '@/component/shared';
 import {
   Badge,
@@ -10,11 +9,6 @@ import {
   CardHeader,
   CardTitle,
   Input,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
 } from '@/component/ui';
 import { DEFAULT_DAEMON_URL } from '@/constant';
 import { useDaemonHealth } from '@/hooks';
@@ -23,8 +17,6 @@ import { toast, useDesktopStore } from '@/stores';
 export function Settings() {
   const daemonUrl = useDesktopStore((state) => state.daemonUrl);
   const setDaemonUrl = useDesktopStore((state) => state.setDaemonUrl);
-  const defaultLlmMode = useDesktopStore((state) => state.defaultLlmMode);
-  const setDefaultLlmMode = useDesktopStore((state) => state.setDefaultLlmMode);
   const wsConnected = useDesktopStore((state) => state.wsConnected);
 
   const [urlDraft, setUrlDraft] = useState(daemonUrl);
@@ -63,7 +55,7 @@ export function Settings() {
       <PageHeader
         title="Engine &"
         highlight="Settings"
-        description="Configure Local Daemon connection, default synthesis mode, and App 2 MCP endpoints."
+        description="Configure Local Daemon connection and App 2 MCP endpoints."
       />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -120,31 +112,21 @@ export function Settings() {
           <CardHeader className="pb-1">
             <CardTitle className="flex items-center gap-2 text-sm">
               <Cpu className="h-4 w-4 text-emerald-400" />
-              Default Synthesis Mode
+              Zero-Token Scan Engine
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <Badge className="border-emerald-800 bg-emerald-950/70 text-emerald-300">
+                deterministic-only
+              </Badge>
+              <Badge variant="secondary">0 LLM Tokens / Scan</Badge>
+            </div>
             <p className="text-xs text-muted-foreground">
-              Used as the pre-selected mode when opening the Scan Repository modal.
+              Repository indexing uses offline AST, DB schema, and Git mining without invoking any
+              external or local LLM. LLM tokens are reserved exclusively for App 2 via the Context
+              Pack and MCP tools.
             </p>
-            <Select
-              value={defaultLlmMode}
-              onValueChange={(value) => {
-                setDefaultLlmMode(value as LlmMode);
-                toast.success('Default LLM mode updated', value);
-              }}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="deterministic-only">
-                  deterministic-only (100% Offline)
-                </SelectItem>
-                <SelectItem value="ollama-local">ollama-local (Local Ollama)</SelectItem>
-                <SelectItem value="cloud">cloud (Vercel AI SDK)</SelectItem>
-              </SelectContent>
-            </Select>
           </CardContent>
         </Card>
       </div>

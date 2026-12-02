@@ -15,7 +15,6 @@ const CONTEXT_PACK_FILES = [
   'GIT_RULES.json',
   'EXEMPLARS.json',
   'VERIFICATION.json',
-  'LEARNED_RULES.md',
 ] as const;
 
 export async function getProjectIntegrationStatus(

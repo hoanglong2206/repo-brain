@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { DaemonWsEvent, LlmMode } from '@repo-brain/contracts';
+import type { DaemonWsEvent } from '@repo-brain/contracts';
 import { DEFAULT_DAEMON_URL, type DesktopRouteId } from '@/constant';
 
 export interface ScanProgressState {
@@ -40,7 +40,6 @@ function persistScanMetrics(map: Record<string, ScanPerformanceRecord>): void {
 interface DesktopState {
   activeRoute: DesktopRouteId;
   daemonUrl: string;
-  defaultLlmMode: LlmMode;
   activeProjectId: string | null;
   wsConnected: boolean;
   sidebarCollapsed: boolean;
@@ -50,7 +49,6 @@ interface DesktopState {
   scanMetricsByProject: Record<string, ScanPerformanceRecord>;
   setActiveRoute: (route: DesktopRouteId) => void;
   setDaemonUrl: (url: string) => void;
-  setDefaultLlmMode: (mode: LlmMode) => void;
   setActiveProjectId: (id: string | null) => void;
   openProjectWorkspace: (projectId: string) => void;
   setWsConnected: (connected: boolean) => void;
@@ -64,7 +62,6 @@ interface DesktopState {
 export const useDesktopStore = create<DesktopState>((set) => ({
   activeRoute: 'dashboard',
   daemonUrl: DEFAULT_DAEMON_URL,
-  defaultLlmMode: 'deterministic-only',
   activeProjectId: null,
   wsConnected: false,
   sidebarCollapsed: false,
@@ -79,7 +76,6 @@ export const useDesktopStore = create<DesktopState>((set) => ({
   scanMetricsByProject: loadSavedScanMetrics(),
   setActiveRoute: (activeRoute) => set({ activeRoute }),
   setDaemonUrl: (daemonUrl) => set({ daemonUrl }),
-  setDefaultLlmMode: (defaultLlmMode) => set({ defaultLlmMode }),
   setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
   openProjectWorkspace: (projectId) =>
     set({ activeProjectId: projectId, activeRoute: 'project' }),

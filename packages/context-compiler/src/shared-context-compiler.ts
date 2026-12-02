@@ -45,7 +45,6 @@ export class SharedContextCompiler implements IContextCompiler {
     };
 
     const playbookMd = renderPlaybookMarkdown(input, compiledAt);
-    const learnedRulesMd = renderLearnedRulesMarkdown(input, compiledAt);
 
     const filesToWrite: Array<[string, string]> = [
       ['PLAYBOOK.md', playbookMd],
@@ -53,7 +52,6 @@ export class SharedContextCompiler implements IContextCompiler {
       ['GIT_RULES.json', JSON.stringify(gitRules, null, 2) + '\n'],
       ['EXEMPLARS.json', JSON.stringify(exemplars, null, 2) + '\n'],
       ['VERIFICATION.json', JSON.stringify(verification, null, 2) + '\n'],
-      ['LEARNED_RULES.md', learnedRulesMd],
     ];
 
     const generatedFiles: string[] = [];
@@ -72,12 +70,6 @@ export class SharedContextCompiler implements IContextCompiler {
 }
 
 function renderPlaybookMarkdown(input: ContextPackInput, compiledAt: string): string {
-  const glossaryEntries = Object.entries(input.domainGlossary);
-  const glossarySection =
-    glossaryEntries.length > 0
-      ? glossaryEntries.map(([term, desc]) => `- **${term}**: ${desc}`).join('\n')
-      : '- *(No domain glossary entries compiled yet)*';
-
   const flowsSection =
     input.businessFlows.length > 0
       ? input.businessFlows
@@ -99,39 +91,9 @@ function renderPlaybookMarkdown(input: ContextPackInput, compiledAt: string): st
     `- **Active Files Indexed:** ${input.filesCount}`,
     `- **Symbols Indexed:** ${input.symbolsCount}`,
     `- **Database Entities:** ${input.dbEntitiesCount}`,
-    `- **Legacy Ignore Paths:** ${input.legacyIgnore.length}`,
     '',
-    '## 2. Domain Glossary',
-    glossarySection,
-    '',
-    '## 3. Verified & Synthesized Business Flows',
+    '## 2. Verified & Synthesized Business Flows',
     flowsSection,
     '',
   ].join('\n');
-}
-
-function renderLearnedRulesMarkdown(input: ContextPackInput, compiledAt: string): string {
-  const header = [
-    `# ${input.projectName} — Approved Learned Rules`,
-    '',
-    `> Updated at \`${compiledAt}\`. Only rules approved by human reviewers are compiled here.`,
-    '',
-  ];
-
-  if (input.approvedLearnedRules.length === 0) {
-    return [...header, '*(No approved learned rules yet.)*', ''].join('\n');
-  }
-
-  const body = input.approvedLearnedRules.map((rule) =>
-    [
-      `## ${rule.title}`,
-      `- **ID:** \`${rule.id}\``,
-      `- **Scope:** \`${rule.scopeGlob}\``,
-      `- **Source PR:** ${rule.sourcePr}`,
-      `- **Rule:** ${rule.ruleText}`,
-      '',
-    ].join('\n'),
-  );
-
-  return [...header, ...body].join('\n');
 }

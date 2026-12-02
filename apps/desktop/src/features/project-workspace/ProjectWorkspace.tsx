@@ -2,13 +2,11 @@ import {
   ArrowLeft,
   FolderGit2,
   GitBranch,
-  GitMerge,
   LayoutList,
   Lock,
   Network,
   PackageCheck,
   RefreshCw,
-  ShieldAlert,
 } from 'lucide-react';
 import { EmptyProjectState, ProjectMetricsGrid } from '@/component/shared';
 import {
@@ -19,12 +17,10 @@ import {
   TabsList,
   TabsTrigger,
 } from '@/component/ui';
-import { ConventionReview } from '@/features/convention-review';
 import { FlowExplorer } from '@/features/flow-explorer';
-import { ImpactSimulator } from '@/features/impact-simulator';
 import { ProjectOverview } from '@/features/project-overview';
-import { ContextPackPreviewCard } from '@/features/scan-dashboard/components/context-pack-preview/ContextPackPreviewCard';
-import { IntegrationPanelCard } from '@/features/scan-dashboard/components/integration-panel/IntegrationPanelCard';
+import { ContextPackPreviewCard } from './components/ContextPackPreviewCard';
+import { IntegrationPanelCard } from './components/IntegrationPanelCard';
 import { useProjectWorkspace } from './hooks/use-project-workspace';
 
 export function ProjectWorkspace() {
@@ -106,28 +102,24 @@ export function ProjectWorkspace() {
         <TabsList className="h-auto flex-wrap gap-1 p-1">
           <TabsTrigger value="overview" className="gap-1.5 px-3 py-1.5 text-xs">
             <LayoutList className="h-3.5 w-3.5" />
-            Overview
-          </TabsTrigger>
-          <TabsTrigger value="context" className="gap-1.5 px-3 py-1.5 text-xs">
-            <PackageCheck className="h-3.5 w-3.5" />
-            Context Pack &amp; MCP
-          </TabsTrigger>
-          <TabsTrigger value="conventions" className="gap-1.5 px-3 py-1.5 text-xs">
-            <ShieldAlert className="h-3.5 w-3.5" />
-            Conventions &amp; Legacy
+            Overview &amp; Architecture
           </TabsTrigger>
           <TabsTrigger value="flows" className="gap-1.5 px-3 py-1.5 text-xs">
             <Network className="h-3.5 w-3.5" />
-            Flow Explorer ({activeProject.flowsCount})
+            Business Flows ({activeProject.flowsCount})
           </TabsTrigger>
-          <TabsTrigger value="impact" className="gap-1.5 px-3 py-1.5 text-xs">
-            <GitMerge className="h-3.5 w-3.5" />
-            Impact Simulator
+          <TabsTrigger value="context" className="gap-1.5 px-3 py-1.5 text-xs">
+            <PackageCheck className="h-3.5 w-3.5" />
+            App 2 Context Pack
           </TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview">
           <ProjectOverview />
+        </TabsContent>
+
+        <TabsContent value="flows">
+          <FlowExplorer />
         </TabsContent>
 
         <TabsContent value="context" className="space-y-6">
@@ -140,18 +132,6 @@ export function ProjectWorkspace() {
             onInstallHooks={() => installHooksMutation.mutate()}
           />
           <ContextPackPreviewCard contextPack={contextPack} />
-        </TabsContent>
-
-        <TabsContent value="conventions">
-          <ConventionReview />
-        </TabsContent>
-
-        <TabsContent value="flows">
-          <FlowExplorer />
-        </TabsContent>
-
-        <TabsContent value="impact">
-          <ImpactSimulator />
         </TabsContent>
       </Tabs>
     </div>

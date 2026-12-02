@@ -143,21 +143,7 @@ public class OrderController {
       expect(overviewRes.json()).toMatchObject({
         id: projectId,
         name: scanBody.project.name,
-        domainGlossary: expect.any(Object),
         directoryMap: expect.objectContaining({ projectId }),
-        dependencyInventory: expect.objectContaining({
-          manifestCount: expect.any(Number),
-          dependencyCount: expect.any(Number),
-          dependencies: expect.arrayContaining([
-            expect.objectContaining({
-              name: 'react',
-              declaredVersion: '^19.0.0',
-              manifestPath: 'package.json',
-              specKind: 'semver',
-            }),
-          ]),
-        }),
-        insights: expect.any(Array),
       });
       expect(overviewRes.json()).toHaveProperty('architectureSummary');
 
@@ -195,20 +181,6 @@ public class OrderController {
         url: '/projects/missing-project/directory-map',
       });
       expect(missingDirectoryMapRes.statusCode).toBe(404);
-
-      // Cross-file impact query starting from order-service.ts must reach order-controller.ts via linked CALLS/IMPORTS
-      const impactRes = await app.inject({
-        method: 'POST',
-        url: `/projects/${projectId}/simulate-impact`,
-        payload: { query: 'createOrder', depth: 2, maxTokens: 6000 },
-      });
-      expect(impactRes.statusCode).toBe(200);
-      const impactBody = impactRes.json() as {
-        files: string[];
-        symbols: Array<{ name: string }>;
-      };
-      expect(impactBody.symbols.map((s) => s.name)).toContain('createOrder');
-      expect(impactBody.files).toContain('src/orders/order-controller.ts');
 
       const symbolsRes = await app.inject({
         method: 'GET',
@@ -276,14 +248,14 @@ public class OrderController {
         postMerge: true,
         postCheckout: true,
       });
-      expect(statusRes.json().compiledFilesCount).toBe(6);
+      expect(statusRes.json().compiledFilesCount).toBe(5);
 
       const packRes = await app.inject({
         method: 'GET',
         url: `/projects/${projectId}/context-pack`,
       });
       expect(packRes.statusCode).toBe(200);
-      expect(packRes.json().files).toHaveLength(6);
+      expect(packRes.json().files).toHaveLength(5);
     } finally {
       await app.close();
     }

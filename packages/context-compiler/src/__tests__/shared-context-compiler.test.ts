@@ -101,7 +101,6 @@ describe('SharedContextCompiler', () => {
       'GIT_RULES.json',
       'EXEMPLARS.json',
       'VERIFICATION.json',
-      'LEARNED_RULES.md',
     ]);
 
     const sharedDir = join(projectRoot, '.repo-brain', 'shared');
@@ -129,9 +128,5 @@ describe('SharedContextCompiler', () => {
     const playbook = await readFile(join(sharedDir, 'PLAYBOOK.md'), 'utf8');
     expect(playbook).toContain('sample-commerce');
     expect(playbook).toContain('Checkout Flow');
-
-    const learnedRules = await readFile(join(sharedDir, 'LEARNED_RULES.md'), 'utf8');
-    expect(learnedRules).toContain('Always sanitize FTS5 search tokens');
-    expect(learnedRules).toContain('packages/storage-sqlite/**');
   });
 });

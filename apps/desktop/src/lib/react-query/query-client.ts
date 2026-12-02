@@ -18,8 +18,6 @@ export const queryKeys = {
   projectOverview: (daemonUrl: string, projectId: string | null) =>
     ['project-overview', daemonUrl, projectId] as const,
   validatePath: (daemonUrl: string, path: string) => ['validate-path', daemonUrl, path] as const,
-  conflicts: (daemonUrl: string, projectId: string | null) =>
-    ['conflicts', daemonUrl, projectId] as const,
   flows: (daemonUrl: string, projectId: string | null) => ['flows', daemonUrl, projectId] as const,
   integrationStatus: (daemonUrl: string, projectId: string | null) =>
     ['integration-status', daemonUrl, projectId] as const,

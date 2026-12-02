@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import type { LlmMode } from '@repo-brain/contracts';
 import { appQueryClient, queryKeys } from '@/lib/react-query';
 import { toast, useDesktopStore } from '@/stores';
 import { scanModalService } from '../services/scan-modal.service';
@@ -9,7 +8,6 @@ export type ScanModalPathStatus = 'idle' | 'validating' | 'valid' | 'invalid';
 
 export function useScanModal() {
   const daemonUrl = useDesktopStore((state) => state.daemonUrl);
-  const defaultLlmMode = useDesktopStore((state) => state.defaultLlmMode);
   const scanModalOpen = useDesktopStore((state) => state.scanModalOpen);
   const closeScanModal = useDesktopStore((state) => state.closeScanModal);
   const openProjectWorkspace = useDesktopStore((state) => state.openProjectWorkspace);
@@ -17,7 +15,6 @@ export function useScanModal() {
   const recordScanMetric = useDesktopStore((state) => state.recordScanMetric);
 
   const [projectRootInput, setProjectRootInput] = useState('');
-  const [llmMode, setLlmMode] = useState<LlmMode>(defaultLlmMode);
   const [debouncedPath, setDebouncedPath] = useState('');
 
   useEffect(() => {
@@ -56,7 +53,7 @@ export function useScanModal() {
       }
       return scanModalService.triggerScan({
         projectRoot: validateQuery.data?.resolvedPath || projectRootInput.trim(),
-        llmMode,
+        llmMode: 'deterministic-only',
       });
     },
     onSuccess: (data) => {
@@ -102,7 +99,6 @@ export function useScanModal() {
   return {
     open: scanModalOpen,
     projectRootInput,
-    llmMode,
     pathStatus,
     pathValidation: validateQuery.data ?? null,
     pathValidationError: validateQuery.isError ? validateQuery.error.message : null,
@@ -111,7 +107,6 @@ export function useScanModal() {
     scanError: scanMutation.isError ? scanMutation.error.message : null,
     canBrowseDirectory: Boolean(window.repoBrainDesktop),
     setProjectRootInput,
-    setLlmMode,
     handleBrowseDirectory,
     handleOpenChange,
     startScan: () => scanMutation.mutate(),
