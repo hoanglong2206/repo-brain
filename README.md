@@ -27,10 +27,10 @@ Các AI Agent thực thi task (App 2) thường gặp 4 vấn đề chí mạng 
 
 - **Kiến trúc Headless-First (3 tiến trình độc lập):**
   - `apps/daemon`: Local Daemon chạy nền (`Fastify` REST + WebSocket + Worker Threads + MCP Server Stdio & Streamable HTTP). Đóng Desktop App không làm tắt Daemon.
-  - `apps/desktop`: Desktop App (`Electron` + `React 19` + `React Flow` + `TanStack Query`) gồm 5 phân hệ: Scan Dashboard, Convention Resolver, Flow Explorer, Impact Simulator, Learned Rules Queue.
+  - `apps/desktop`: Desktop App (`Electron` + `React 19` + `React Flow` + `TanStack Query`) gồm các màn hình: Dashboard, Repositories (thêm/sync/xóa kèm xác nhận), Settings và Project Workspace 3 tab (Overview & Architecture + DB Diagram, Business Flows, App 2 Context Pack).
   - `apps/cli`: Thin CLI gắn vào `.git/hooks` (`post-commit`, `post-merge`, `post-checkout`) để gửi tín hiệu `notify-sync` tới Daemon dưới 50ms.
 - **Dual Storage trong dự án đích:**
-  - `.repo-brain/shared/` (commit vào Git cho cả team & App 2): `PLAYBOOK.md`, `CONVENTIONS.json`, `GIT_RULES.json`, `EXEMPLARS.json`, `VERIFICATION.json`, `LEARNED_RULES.md`.
+  - `.repo-brain/shared/` (commit vào Git cho cả team & App 2): `BUSINESS_FLOWS.md`, `PROJECT_SPEC.json`, `DB_SCHEMA.json`.
   - `.repo-brain/local/` (`.gitignore` cục bộ từng máy): `graph.sqlite` (Knowledge Graph + FTS5) và `llm-cache.json`.
 - **Ngôn ngữ phân tích ưu tiên giai đoạn đầu:**
   - `TypeScript / JavaScript` (React, Next.js, NestJS)
@@ -139,12 +139,11 @@ bun run build       # Build các packages và apps qua Turborepo
 
 ## 6. Kết nối MCP Server vào App 2 hoặc AI Clients
 
-Local Daemon cung cấp đủ **5 MCP Tools**:
+Local Daemon cung cấp **4 MCP Tools** (Stdio & Streamable HTTP):
 1. `get_project_playbook(domains?: string[])`
 2. `query_impact_subgraph(query: string, entryFiles?: string[], depth?: number, maxTokens?: number)`
 3. `get_golden_exemplars(category: string)`
 4. `get_verification_profile(affectedPaths: string[])`
-5. `propose_learned_rule(prContext: string, reviewComment: string, suggestedScope: string)`
 
 ### Cách 1: Stdio Transport (Khuyên dùng cho Claude Desktop / Cursor / App 2 local process)
 Đảm bảo đã chạy `bun run build` hoặc chạy trực tiếp qua `tsx`/`bun`:

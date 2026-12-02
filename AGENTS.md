@@ -42,9 +42,10 @@ Mục tiêu tối thượng khi thay đổi mã nguồn:
 | `packages/analyzer-ast` | `@repo-brain/analyzer-ast` | `LanguageExtractorRegistry` (`ILanguageExtractor`) + extractors cho TypeScript/JavaScript và Java (Spring). |
 | `packages/analyzer-db` | `@repo-brain/analyzer-db` | `DbSchemaExtractor` (`IDbExtractor`) phân tích Prisma (`.prisma`) và SQL (`CREATE TABLE` trong `.sql`). |
 | `packages/analyzer-git` | `@repo-brain/analyzer-git` | `GitIntelligenceMiner` (`IGitMiner`) chạy `git log` / `git diff` tính Recency Score, Co-change Matrix, Hotspot Score, Naming/Branch/Commit rules. |
+| `packages/analyzer-project` | `@repo-brain/analyzer-project` | `ProjectProfiler`, `DirectoryMapBuilder`, `ConventionInspector` — phân loại dự án, chuẩn hóa cấu trúc thư mục & layer, kiểm tra naming/migration/DB/Git conventions hoàn toàn deterministic (0 token). |
 | `packages/llm-synthesizer` | `@repo-brain/llm-synthesizer` | `VercelLlmSynthesizer` (`ILlmSynthesizer`) hỗ trợ `cloud`, `ollama-local`, `deterministic-only` kèm cache theo hash chữ ký hàm. |
-| `packages/context-compiler` | `@repo-brain/context-compiler` | `SharedContextCompiler` (`IContextCompiler`) xuất đủ 6 file vào `.repo-brain/shared/`. |
-| `apps/daemon` | `@repo-brain/daemon` | Composition Root (DI), Fastify REST + WebSocket hub, Worker Thread pool, MCP Server (5 tools + Token Budget Guard, Stdio & Streamable HTTP). |
+| `packages/context-compiler` | `@repo-brain/context-compiler` | `SharedContextCompiler` (`IContextCompiler`) biên dịch 3 tệp Context Pack chuẩn hóa phục vụ App 2 (`BUSINESS_FLOWS.md`, `PROJECT_SPEC.json`, `DB_SCHEMA.json`) vào `.repo-brain/shared/`. |
+| `apps/daemon` | `@repo-brain/daemon` | Composition Root (DI), Fastify REST + WebSocket hub, Worker Thread pool (`scripts/dev-daemon.mjs` watch từ repo root), MCP Server (4 tools + Token Budget Guard, Stdio & Streamable HTTP). |
 | `apps/cli` | `@repo-brain/cli` | Thin CLI với 4 lệnh: `init`, `install-hooks`, `notify-sync` (< 50ms timeout), `status`. |
 | `apps/desktop` | `@repo-brain/desktop` | Electron shell (`.cts` → `.cjs`, không menu bar) + React 19 UI (`shadcn/ui`, `axios`, `@tanstack/react-query`, `zustand`, `@xyflow/react`) theo phân tầng `screens/` → `features/` → `component/` / `hooks/` / `constant/` / `lib/` / `stores/`. |
 

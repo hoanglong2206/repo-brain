@@ -40,7 +40,7 @@ Ví dụ: Thêm bộ phân tích ngôn ngữ mới (như Python hoặc Go) vào 
    - Với ngôn ngữ mới: tạo class triển khai `ILanguageExtractor` trong `packages/analyzer-ast/src/extractors/` và đăng ký vào `LanguageExtractorRegistry`. Không sửa code lõi của `RunFullScanUseCase`.
    - Với MCP Tool mới: viết handler trong `apps/daemon/src/mcp/tools/`, validate input bằng Zod schema từ `packages/contracts`, gọi Use Case qua Composition Root và kiểm tra Token Budget nếu trả ngữ cảnh lớn.
 3. **Cập nhật UI (nếu có):**
-   - Chỉ thêm component trong `apps/desktop/src/features/<tên-feature>/` và endpoint tương ứng trong `src/shared/api-client.ts`.
+   - Chỉ thêm component trong `apps/desktop/src/features/<tên-feature>/`, giữ container thuần nối hooks/layout, dùng `daemonAxios` (`src/lib/axios/instance.ts`), constants từ `src/constant/api.ts`, và service/hook riêng của feature.
 4. **Kiểm thử & Kiểm chứng:**
    - Viết unit test mới với fixture cụ thể (cho extractor hoặc MCP tool).
    - Chạy `bun run typecheck`, `bun run lint`, `bun run test`.
@@ -74,16 +74,11 @@ Ví dụ: Tối ưu truy vấn BFS 2-hop, cải thiện tốc độ `SqliteGraph
 
 ---
 
-## 4. Quy trình Review PR & Trích xuất Learned Rule
+## 4. Quy trình Tổng hợp Context Pack cho App 2
 
-Chu kỳ khép kín đưa góp ý review từ App 2 / con người quay về tri thức nhóm:
-
-1. **Nhận đề xuất từ PR review:**
-   - App 2 hoặc reviewer gọi MCP tool `propose_learned_rule(prContext, reviewComment, suggestedScope)`.
-   - `ProposeLearnedRuleUseCase` kiểm tra hợp lệ, chuẩn hóa tiêu đề/nội dung rule và lưu vào SQLite bảng `learned_rules` với `status = 'pending'`.
-2. **Human Review trên Desktop UI:**
-   - Developer mở màn hình **Learned Rules** trên `apps/desktop`, rà soát `rule_text`, `scope_glob` (ví dụ `apps/daemon/src/mcp/**`) và `source_pr`.
-   - Bấm **Approve** hoặc **Reject** (hoặc chỉnh sửa `scope_glob` trước khi Approve).
-3. **Cập nhật Context Pack dùng chung:**
-   - Khi Approve (hoặc khi chạy **Compile & Lock**), `CompileContextPackUseCase` kết xuất toàn bộ rules có `status = 'approved'` vào `.repo-brain/shared/LEARNED_RULES.md`.
-   - Developer commit `.repo-brain/shared/LEARNED_RULES.md` vào Git để mọi thành viên và App 2 tuân thủ ở các task tiếp theo.
+1. **Quét & Đồng bộ tri thức (0-token deterministic scan):**
+   - `RunFullScanUseCase` và `ConventionInspector` thu thập Technology Profile, Directory Map, DB Entities, Business Flows, Naming/Migration/Git Rules vào SQLite cục bộ.
+2. **Xem xét trên Desktop UI (`Project Workspace`):**
+   - Developer kiểm tra Tab **Overview & Architecture** (tech stack, DB diagram popup, Git/code/migration conventions, thư mục chuẩn hóa), Tab **Business Flows** (React Flow end-to-end) và Tab **App 2 Context Pack**.
+3. **Biên dịch & Xem trước Context Pack:**
+   - Bấm **Compile Context Pack** để `CompileContextPackUseCase` kết xuất 3 tệp chuẩn hóa (`BUSINESS_FLOWS.md`, `PROJECT_SPEC.json`, `DB_SCHEMA.json`) vào `.repo-brain/shared/`, sau đó bấm **Preview Output** để kiểm tra trước khi đưa cho App 2.

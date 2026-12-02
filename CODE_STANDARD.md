@@ -78,7 +78,7 @@ Trong **`packages/core-domain`** và các use case:
 - **Yêu cầu tối thiểu cho từng tầng:**
   - `core-domain`: Mock ports bằng in-memory stubs/fakes để kiểm chứng logic nghiệp vụ (Token Budget Guard, lọc `legacy_ignore`, Semantic Trigger).
   - `storage-sqlite`: Dùng SQLite `:memory:` thật (không mock `better-sqlite3`), kiểm chứng schema, FTS5 search, BFS 2-hop traversal và `co_changes`.
-  - `context-compiler`: Kiểm chứng xuất đủ 6 file trong `.repo-brain/shared/` trên thư mục tạm.
+  - `context-compiler`: Kiểm chứng xuất đủ 3 tệp Context Pack chuẩn hóa (`BUSINESS_FLOWS.md`, `PROJECT_SPEC.json`, `DB_SCHEMA.json`) trong `.repo-brain/shared/` trên thư mục tạm và dọn bỏ file legacy.
 - Không tắt/skip test (`it.skip`, `describe.skip`) hoặc nới lỏng assertion để làm xanh pipeline CI.
 
 ---

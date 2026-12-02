@@ -30,7 +30,7 @@ Mọi thay đổi do AI Agent thực hiện trên `repo-brain` **không được
    - Khi cấu hình là `cloud`: Chỉ gửi chữ ký hàm đã nén & cấu trúc đồ thị module; không gửi file `.env`, secret hoặc toàn bộ kho mã nguồn thô.
 3. **Bảo vệ ranh giới Dual Storage của dự án đích:**
    - Không ghi dữ liệu cục bộ (`graph.sqlite`, `llm-cache.json`, log tạm) vào `.repo-brain/shared/`.
-   - Thư mục `.repo-brain/shared/` chỉ chứa đúng 6 tệp chuẩn hóa phục vụ team & App 2 (`PLAYBOOK.md`, `CONVENTIONS.json`, `GIT_RULES.json`, `EXEMPLARS.json`, `VERIFICATION.json`, `LEARNED_RULES.md`).
+   - Thư mục `.repo-brain/shared/` chỉ chứa các tệp Context Pack chuẩn hóa phục vụ team & App 2 (`BUSINESS_FLOWS.md`, `PROJECT_SPEC.json`, `DB_SCHEMA.json`); không để lẫn dữ liệu cục bộ.
    - File `.repo-brain/local/` phải được đảm bảo nằm trong `.gitignore` của dự án đích khi khởi tạo (`repo-brain init`).
 
 ---

@@ -11,25 +11,24 @@ Tài liệu này mô tả thiết kế hệ thống của **`repo-brain`** (App 
 ```text
 +----------------------------------+          +-----------------------------------+
 |  apps/desktop (Electron + React) |          |   App 2 / AI Coding Clients       |
-|  - Scan Dashboard                |          |   (Cursor, Claude, Antigravity)   |
-|  - Project Overview              |                                     |
-|  - Convention Resolver           |          +-----------------+-----------------+
-|  - Flow Explorer (React Flow)    |                            |
-|  - Impact Simulator              |                            | MCP (Stdio / Streamable HTTP)
-|  - Learned Rules Queue           |                            v
-+----------------+-----------------+          +-----------------+-----------------+
-                 | Local HTTP + WebSocket     |   apps/daemon (Node.js Process)   |
-                 +--------------------------->|   - Fastify REST + WS Hub         |
-                                              |   - MCP Server (5 Tools + Guard)  |
-+----------------------------------+          |   - Worker Pool (AST / Git / DB)  |
-|  apps/cli (Thin CLI in Git Hooks)|          |   - Incremental Sync Orchestrator |
-|  - init / install-hooks / status |--------->|   - Composition Root (DI)         |
-|  - notify-sync (< 50ms timeout)  | HTTP     +-----------------+-----------------+
-+----------------------------------+                            |
-                                                                v
+|  - Dashboard                     |          |   (Cursor, Claude, Antigravity)   |
+|  - Repositories (Add/Sync/Delete)|                                     |
+|  - Project Workspace (3 Tabs):   |          +-----------------+-----------------+
+|    1) Overview, DB Diagram & Map |                            | MCP (Stdio / Streamable HTTP)
+|    2) Business Flows (React Flow)|                            v
+|    3) App 2 Context Pack Preview |          +-----------------+-----------------+
++----------------+-----------------+          |   apps/daemon (Node.js Process)   |
+                 | Local HTTP + WebSocket     |   - Fastify REST + WS Hub         |
+                 +--------------------------->|   - MCP Server (4 Tools + Guard)  |
+                                              |   - Worker Pool (AST / Git / DB)  |
++----------------------------------+          |   - Incremental Sync Orchestrator |
+|  apps/cli (Thin CLI in Git Hooks)|--------->|   - Composition Root (DI)         |
+|  - init / install-hooks / status | HTTP     +-----------------+-----------------+
+|  - notify-sync (< 50ms timeout)  |                            |
++----------------------------------+                            v
                                               +-----------------------------------+
                                               |   Target Repository (.repo-brain) |
-                                              |   - shared/ (Git committed)       |
+                                              |   - shared/ (3 App 2 files)       |
                                               |   - local/graph.sqlite (.gitignored)
                                               +-----------------------------------+
 ```
@@ -100,26 +99,19 @@ Target Repo
        └── Đề xuất Golden Exemplars & Conflict resolution hints
 ```
 
-### Chu kỳ 2 — Human Curation & Compile Context Pack
+### Chu kỳ 2 — Inspect & Compile Context Pack cho App 2
 ```text
-Developer trên Desktop UI
-   ├── Project Overview: xem công nghệ, cấu trúc thư mục, architecture summary & domain glossary
-   ├── Convention Resolver: Chọn chuẩn hiện hành, gắn cờ legacy_ignore cho module cũ
-   ├── Flow Explorer: Xem/hiệu chỉnh sơ đồ React Flow, đánh dấu verified = true
-   └── Bấm "Compile & Lock"
+Developer trên Desktop UI (Project Workspace)
+   ├── Tab 1 (Overview & Architecture): xem phân loại dự án, tech stack, DB diagram popup,
+   │   Code/Migration/DB/Git conventions & cấu trúc thư mục chuẩn hóa kèm Popover chi tiết
+   ├── Tab 2 (Business Flows): xem/tra cứu các luồng end-to-end (Entrypoint -> Controller -> Service -> Repo -> DB)
+   └── Tab 3 (App 2 Context Pack): bấm "Compile Context Pack" -> bật "Preview Output"
           │
           v
-   CompileContextPackUseCase ──> IContextCompiler ──> .repo-brain/shared/*
+   CompileContextPackUseCase ──> IContextCompiler ──> .repo-brain/shared/ (3 files)
 ```
 
-Project Overview lấy technology profile và metrics từ project summary, directory map từ các file đã index,
-architecture summary/domain glossary từ metadata scan hiện có hoặc `PLAYBOOK.md` đã biên dịch,
-cùng inventory dependency tĩnh từ các `package.json` và Improvement Plan có bằng chứng về coverage,
-cấu trúc, tài liệu, verification và range dependency khác nhau giữa các manifest.
-Dependency Inventory không chạy package manager, cài package hay tra registry/CVE; các nguồn ngoài Node.js
-chưa nằm trong phạm vi phân tích dependency ở giai đoạn này. Improvement Plan được tạo deterministic từ dữ liệu đã index,
-không khởi chạy LLM synthesis mới;
-Scan Dashboard vẫn chịu trách nhiệm scan, sync và compile.
+Project Overview lấy technology profile, directory map, DB entities và convention inspection hoàn toàn từ dữ liệu phân tích tĩnh đã index (0 token LLM). Scan Dashboard và Repositories đảm nhiệm quét, đồng bộ và quản lý danh sách dự án.
 
 ### Chu kỳ 3 — Truy vấn động qua MCP (Token Budget Guard)
 ```text
@@ -163,7 +155,7 @@ PR Review trên App 2
 
 | Thư mục | Phạm vi Git | Nội dung & Vai trò |
 | :--- | :--- | :--- |
-| **`.repo-brain/shared/`** | **Commit vào Git** (dùng chung cả team & App 2) | `PLAYBOOK.md` (kiến trúc & glossary), `CONVENTIONS.json` (regex naming + `legacy_ignore`), `GIT_RULES.json` (mẫu branch/commit), `EXEMPLARS.json` (1–2 Golden Exemplars mỗi loại), `VERIFICATION.json` (lệnh `lint/typecheck/test/build` theo path), `LEARNED_RULES.md` (quy tắc đã được Approve kèm `scope_glob`). |
+| **`.repo-brain/shared/`** | **Commit vào Git** (dùng chung cả team & App 2) | `BUSINESS_FLOWS.md` (Feature & Resource Routing Matrix + chi tiết luồng Controller → Service → Repo → DB), `PROJECT_SPEC.json` (Tech stack, `whereToCreate`, naming/migration/Git conventions, exemplars, verification profiles), `DB_SCHEMA.json` (Schema breakdown, bảng/cột, quan hệ FK xuôi và `referencedBy` ngược). |
 | **`.repo-brain/local/`** | **Thêm vào `.gitignore`** (chỉ mục cục bộ từng máy) | `graph.sqlite` (8 bảng dữ liệu + bảng ảo `symbols_fts` FTS5) và `llm-cache.json` (cache theo SHA-256 chữ ký hàm). |
 
 Ranh giới này đảm bảo file nhị phân SQLite và cache cá nhân không bao giờ gây xung đột Git merge, trong khi tri thức kiến trúc đã duyệt luôn được chia sẻ nhất quán cho mọi thành viên và AI Agent.
