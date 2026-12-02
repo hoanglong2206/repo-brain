@@ -9,6 +9,7 @@ import { z } from 'zod';
 import type {
   BusinessFlow,
   CodeEdge,
+  DbEntity,
   EdgeType,
   ExemplarItem,
   FileNode,
@@ -246,7 +247,7 @@ export function synthesizeDeterministic(
     symbolsByFile.set(sym.filePath, list);
   }
 
-  const adjacency = buildFileAdjacency(input.edges, activeFileMap);
+  const adjacency = buildFileAdjacency(input.edges, activeFileMap, input.dbEntities);
   const flows: BusinessFlow[] = [];
   const seenFlowIds = new Set<string>();
   const pushFlow = (flow: BusinessFlow): void => {
@@ -255,31 +256,33 @@ export function synthesizeDeterministic(
     flows.push(flow);
   };
 
-  // 1. Trace real call/import/DB paths starting from Backend API Routes
+  // 1. Trace real call/import/implementation/DB paths starting from ALL Backend API Routes
   const routeSymbols = input.symbols.filter((s) => s.kind === 'route');
-  for (const routeSym of routeSymbols.slice(0, 14)) {
+  for (const routeSym of routeSymbols.slice(0, 200)) {
     const domain = inferDomainFromPath(routeSym.filePath);
-    const traced = traceDirectedFlowChain(routeSym.filePath, adjacency, activeFileMap, 4, 6);
-    const pathNodes =
+    const traced = traceDirectedFlowChain(routeSym.filePath, adjacency, activeFileMap, 5, 7);
+    const bodyNodes =
       traced.length > 1
         ? traced
-        : buildFallbackDomainChain(routeSym.filePath, domain, activeFiles);
+        : buildFallbackDomainChain(routeSym.filePath, domain, activeFiles, input.edges);
+    const routeNode = `route::${routeSym.name}`;
+    const pathNodes = bodyNodes[0] === routeNode ? bodyNodes : [routeNode, ...bodyNodes];
 
     pushFlow({
-      id: `flow_${slugify(routeSym.name)}`,
+      id: `flow_${slugify(routeSym.name)}_${slugify(routeSym.filePath).slice(0, 12)}`,
       name: `API Flow: ${routeSym.name}`,
       domain,
       entryPointId: routeSym.id,
       pathNodes,
-      summary: `Entry route ${routeSym.name} in ${routeSym.filePath} traced across ${pathNodes.length} step(s).`,
+      summary: `API ${routeSym.name} -> ${bodyNodes.join(' -> ')}`,
       verified: false,
     });
   }
 
   // 2. Trace real UI component/screen -> hook -> service chains for Frontend / Desktop apps
   const uiEntryFiles = selectUiEntryFiles(activeFiles, symbolsByFile);
-  for (const entryFile of uiEntryFiles.slice(0, 8)) {
-    const traced = traceDirectedFlowChain(entryFile.path, adjacency, activeFileMap, 3, 5);
+  for (const entryFile of uiEntryFiles.slice(0, 30)) {
+    const traced = traceDirectedFlowChain(entryFile.path, adjacency, activeFileMap, 4, 6);
     if (traced.length < 2 && routeSymbols.length > 0) continue;
 
     const domain = inferDomainFromPath(entryFile.path);
@@ -292,7 +295,7 @@ export function synthesizeDeterministic(
       domain,
       entryPointId: symbolsByFile.get(entryFile.path)?.[0]?.id ?? null,
       pathNodes: traced,
-      summary: `UI entrypoint ${entryFile.path} traced across ${traced.length} linked module(s).`,
+      summary: `UI entrypoint ${traced.join(' -> ')}`,
       verified: false,
     });
   }
@@ -388,40 +391,78 @@ const EDGE_TYPE_PRIORITY: Record<EdgeType, number> = {
   EXPOSES_ROUTE: 4,
 };
 
+const NON_FLOW_ROLES = new Set(['constant', 'dto', 'config', 'test']);
+
+function isExcludedFlowFile(file: FileNode | undefined): boolean {
+  if (!file) return false;
+  if (NON_FLOW_ROLES.has(file.roleTag)) return true;
+  const lower = file.path.toLowerCase();
+  return (
+    lower.includes('/constant/') ||
+    lower.includes('/constants/') ||
+    lower.includes('/enum/') ||
+    lower.includes('/dto/') ||
+    lower.includes('/config/') ||
+    lower.includes('.test.') ||
+    lower.includes('.spec.')
+  );
+}
+
 function buildFileAdjacency(
   edges: CodeEdge[],
   activeFileMap: Map<string, FileNode>,
+  dbEntities: DbEntity[],
 ): Map<string, DirectedTarget[]> {
   const adjacency = new Map<string, Map<string, EdgeType>>();
+  const mappedSymbolToDbNode = new Map<string, string>();
+  for (const entity of dbEntities) {
+    if (entity.mappedSymbolId) {
+      mappedSymbolToDbNode.set(entity.mappedSymbolId, `db::${entity.tableName}`);
+    }
+    mappedSymbolToDbNode.set(`db::${entity.tableName}`.toLowerCase(), `db::${entity.tableName}`);
+  }
+
+  const addLink = (fromFile: string, toNode: string, edgeType: EdgeType): void => {
+    let targets = adjacency.get(fromFile);
+    if (!targets) {
+      targets = new Map();
+      adjacency.set(fromFile, targets);
+    }
+    const prevType = targets.get(toNode);
+    if (!prevType || EDGE_TYPE_PRIORITY[edgeType] < EDGE_TYPE_PRIORITY[prevType]) {
+      targets.set(toNode, edgeType);
+    }
+  };
 
   for (const edge of edges) {
     const sourceFile = extractFilePath(edge.sourceId);
     if (!sourceFile || !activeFileMap.has(sourceFile)) continue;
 
-    let targetNode: string | null = null;
     if (edge.targetId.startsWith('db::')) {
-      targetNode = edge.targetId;
-    } else {
-      const targetFile = extractFilePath(edge.targetId);
-      if (targetFile && targetFile !== sourceFile && activeFileMap.has(targetFile)) {
-        const targetMeta = activeFileMap.get(targetFile);
-        if (targetMeta?.roleTag !== 'test') {
-          targetNode = targetFile;
-        }
-      }
+      addLink(sourceFile, edge.targetId, edge.edgeType);
+      continue;
     }
 
-    if (!targetNode) continue;
-
-    let targets = adjacency.get(sourceFile);
-    if (!targets) {
-      targets = new Map();
-      adjacency.set(sourceFile, targets);
+    const mappedDb = mappedSymbolToDbNode.get(edge.targetId);
+    if (edge.edgeType === 'USES_TABLE' || mappedDb) {
+      const dbTarget =
+        mappedDb ??
+        (edge.targetId.includes('::')
+          ? `db::${edge.targetId.split('::').pop()}`
+          : `db::${edge.targetId}`);
+      addLink(sourceFile, dbTarget, 'USES_TABLE');
+      continue;
     }
 
-    const prevType = targets.get(targetNode);
-    if (!prevType || EDGE_TYPE_PRIORITY[edge.edgeType] < EDGE_TYPE_PRIORITY[prevType]) {
-      targets.set(targetNode, edge.edgeType);
+    const targetFile = extractFilePath(edge.targetId);
+    if (!targetFile || targetFile === sourceFile || !activeFileMap.has(targetFile)) continue;
+    if (isExcludedFlowFile(activeFileMap.get(targetFile))) continue;
+
+    addLink(sourceFile, targetFile, edge.edgeType);
+
+    // Reverse IMPLEMENTS link so an interface node seamlessly flows into its ServiceImpl/Adapter
+    if (edge.edgeType === 'IMPLEMENTS') {
+      addLink(targetFile, sourceFile, 'IMPLEMENTS');
     }
   }
 
@@ -482,17 +523,40 @@ function buildFallbackDomainChain(
   routeFile: string,
   domain: string,
   activeFiles: FileNode[],
+  edges: CodeEdge[],
 ): string[] {
+  const baseSlug = fileBaseLabel(routeFile)
+    .replace(/(Controller|Route|Routes|Handler)$/i, '')
+    .toLowerCase();
+
   const relatedServices = activeFiles
-    .filter((f) => f.roleTag === 'service' && f.path.includes(domain))
+    .filter(
+      (f) =>
+        f.roleTag === 'service' &&
+        (f.path.toLowerCase().includes(baseSlug) || f.path.includes(domain)),
+    )
     .slice(0, 2)
     .map((f) => f.path);
   const relatedPersistence = activeFiles
-    .filter((f) => f.roleTag === 'persistence' && f.path.includes(domain))
+    .filter(
+      (f) =>
+        f.roleTag === 'persistence' &&
+        (f.path.toLowerCase().includes(baseSlug) || f.path.includes(domain)),
+    )
     .slice(0, 2)
     .map((f) => f.path);
 
-  return Array.from(new Set([routeFile, ...relatedServices, ...relatedPersistence]));
+  const dbTargets = edges
+    .filter(
+      (e) =>
+        e.edgeType === 'USES_TABLE' &&
+        e.targetId.startsWith('db::') &&
+        relatedPersistence.some((p) => e.sourceId.startsWith(`${p}::`)),
+    )
+    .slice(0, 2)
+    .map((e) => e.targetId);
+
+  return Array.from(new Set([routeFile, ...relatedServices, ...relatedPersistence, ...dbTargets]));
 }
 
 function selectUiEntryFiles(

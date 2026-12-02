@@ -153,8 +153,9 @@ export function parseJavaJpaEntity(filePath: string, content: string): DbEntity[
       if (relKind) {
         const genericMatch = /<\s*([A-Za-z_][A-Za-z0-9_]*)\s*>/.exec(rawType);
         const targetEntity = genericMatch?.[1] ?? rawType;
+        const joinColMatch = /@JoinColumn\s*\([^)]*name\s*=\s*["']([^"']+)["']/.exec(annText);
         relations.push({
-          field: fieldName,
+          field: joinColMatch?.[1] ?? fieldName,
           targetTable: targetEntity,
           kind: relKind,
         });
@@ -263,29 +264,65 @@ export function parsePrismaSchema(filePath: string, content: string): DbEntity[]
 }
 
 export function parseSqlSchema(filePath: string, content: string): DbEntity[] {
-  const entities: DbEntity[] = [];
-  const tableRegex =
-    /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:([`"\w]+)\.)?([`"\w]+)\s*\(([\s\S]*?)\)\s*;/gi;
+  const cleanSql = stripSqlComments(content);
+  const normalizedPath = filePath.replace(/\\/g, '/');
+  const entityMap = new Map<string, DbEntity>();
 
-  let match: RegExpExecArray | null;
-  while ((match = tableRegex.exec(content)) !== null) {
-    const schemaName = stripQuotes(match[1] ?? 'public');
-    const tableName = stripQuotes(match[2] ?? '');
-    const body = match[3] ?? '';
-    if (!tableName) continue;
+  const getOrCreateEntity = (tableName: string, schemaName = 'public'): DbEntity => {
+    const key = tableName.toLowerCase();
+    const existing = entityMap.get(key);
+    if (existing) {
+      if (existing.schemaName === 'public' && schemaName !== 'public') {
+        existing.schemaName = schemaName;
+      }
+      return existing;
+    }
+    const created: DbEntity = {
+      tableName,
+      schemaName,
+      columns: [],
+      relations: [],
+      mappedSymbolId: `${normalizedPath}::${tableName}`,
+    };
+    entityMap.set(key, created);
+    return created;
+  };
 
-    const columns: DbColumn[] = [];
-    const relations: DbRelation[] = [];
+  // 1. Extract CREATE TABLE blocks (tolerant of trailing TABLESPACE / ENGINE / WITH options before `;`)
+  const createStartRegex =
+    /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:([`"\w]+)\.)?([`"\w]+)\s*\(/gi;
 
-    const parts = splitTopLevelCommas(body);
-    for (const rawPart of parts) {
+  let startMatch: RegExpExecArray | null;
+  while ((startMatch = createStartRegex.exec(cleanSql)) !== null) {
+    const schemaName = stripQuotes(startMatch[1] ?? 'public');
+    const tableName = stripQuotes(startMatch[2] ?? '');
+    const openParenIdx = startMatch.index + startMatch[0].length - 1;
+    const body = extractBalancedParensContent(cleanSql, openParenIdx);
+    if (!tableName || body === null) continue;
+
+    const entity = getOrCreateEntity(tableName, schemaName);
+    const primaryKeyCols = new Set<string>();
+
+    for (const rawPart of splitTopLevelCommas(body)) {
       const line = rawPart.trim();
       if (!line) continue;
 
+      // Table-level PRIMARY KEY: `CONSTRAINT pk_users PRIMARY KEY (id, tenant_id)` or `PRIMARY KEY (id)`
+      const pkConstraintMatch =
+        /(?:CONSTRAINT\s+[`"\w]+\s+)?PRIMARY\s+KEY\s*\(([^)]+)\)/i.exec(line);
+      if (pkConstraintMatch?.[1] && /^(?:CONSTRAINT|PRIMARY)\b/i.test(line)) {
+        for (const colToken of pkConstraintMatch[1].split(',')) {
+          const cleanCol = stripQuotes(colToken.trim().split(/\s+/)[0] ?? '');
+          if (cleanCol) primaryKeyCols.add(cleanCol.toLowerCase());
+        }
+        continue;
+      }
+
+      // Table-level FOREIGN KEY: `[CONSTRAINT fk_...] FOREIGN KEY (col) REFERENCES [schema.]target(target_col)`
       const fkMatch =
         /FOREIGN\s+KEY\s*\(\s*([`"\w]+)\s*\)\s+REFERENCES\s+(?:[`"\w]+\.)?([`"\w]+)/i.exec(line);
       if (fkMatch?.[1] && fkMatch[2]) {
-        relations.push({
+        pushUniqueRelation(entity.relations, {
           field: stripQuotes(fkMatch[1]),
           targetTable: stripQuotes(fkMatch[2]),
           kind: 'many-to-one',
@@ -293,28 +330,30 @@ export function parseSqlSchema(filePath: string, content: string): DbEntity[] {
         continue;
       }
 
-      if (/^(PRIMARY\s+KEY|UNIQUE|CONSTRAINT|INDEX|KEY|CHECK)\b/i.test(line)) {
+      if (/^(UNIQUE|CONSTRAINT|INDEX|KEY|CHECK|PARTITION|SUPPLEMENTAL)\b/i.test(line)) {
         continue;
       }
 
       const colMatch =
-        /^([`"\w]+)\s+([A-Za-z0-9_(),\s]+?)(?:\s+(NOT\s+NULL|NULL|PRIMARY\s+KEY|REFERENCES\b.*|DEFAULT\b.*|UNIQUE\b.*))?$/i.exec(
+        /^([`"\w]+)\s+([A-Za-z0-9_]+(?:\s*\([^)]+\))?(?:\s+(?:PRECISION|VARYING|WITH\s+TIME\s+ZONE))?)(.*)$/i.exec(
           line,
         );
       if (colMatch?.[1] && colMatch[2]) {
         const colName = stripQuotes(colMatch[1]);
-        const colType = colMatch[2].trim().split(/\s+/)[0] ?? colMatch[2].trim();
+        const colType = colMatch[2].trim().replace(/\s+/g, ' ');
+        const rest = colMatch[3] ?? '';
         const upperLine = line.toUpperCase();
-        columns.push({
+        const isPk = upperLine.includes('PRIMARY KEY');
+        entity.columns.push({
           name: colName,
           type: colType,
-          nullable: !upperLine.includes('NOT NULL') && !upperLine.includes('PRIMARY KEY'),
-          isPrimaryKey: upperLine.includes('PRIMARY KEY'),
+          nullable: !upperLine.includes('NOT NULL') && !isPk,
+          isPrimaryKey: isPk,
         });
 
-        const inlineRef = /REFERENCES\s+(?:[`"\w]+\.)?([`"\w]+)/i.exec(line);
+        const inlineRef = /REFERENCES\s+(?:[`"\w]+\.)?([`"\w]+)/i.exec(rest);
         if (inlineRef?.[1]) {
-          relations.push({
+          pushUniqueRelation(entity.relations, {
             field: colName,
             targetTable: stripQuotes(inlineRef[1]),
             kind: 'many-to-one',
@@ -323,16 +362,91 @@ export function parseSqlSchema(filePath: string, content: string): DbEntity[] {
       }
     }
 
-    entities.push({
-      tableName,
-      schemaName,
-      columns,
-      relations,
-      mappedSymbolId: `${filePath.replace(/\\/g, '/')}::${tableName}`,
-    });
+    for (const col of entity.columns) {
+      if (primaryKeyCols.has(col.name.toLowerCase())) {
+        col.isPrimaryKey = true;
+        col.nullable = false;
+      }
+    }
   }
 
-  return entities;
+  // 2. Extract ALTER TABLE PRIMARY KEY & FOREIGN KEY constraints (Oracle / Postgres / Liquibase / Flyway DDL)
+  const alterFkRegex =
+    /ALTER\s+TABLE\s+(?:([`"\w]+)\.)?([`"\w]+)\s+ADD\s+(?:CONSTRAINT\s+[`"\w]+\s+)?FOREIGN\s+KEY\s*\(\s*([`"\w]+)\s*\)\s+REFERENCES\s+(?:[`"\w]+\.)?([`"\w]+)/gi;
+  let alterFkMatch: RegExpExecArray | null;
+  while ((alterFkMatch = alterFkRegex.exec(cleanSql)) !== null) {
+    const schemaName = stripQuotes(alterFkMatch[1] ?? 'public');
+    const tableName = stripQuotes(alterFkMatch[2] ?? '');
+    const field = stripQuotes(alterFkMatch[3] ?? '');
+    const targetTable = stripQuotes(alterFkMatch[4] ?? '');
+    if (!tableName || !field || !targetTable) continue;
+    const entity = getOrCreateEntity(tableName, schemaName);
+    pushUniqueRelation(entity.relations, { field, targetTable, kind: 'many-to-one' });
+  }
+
+  const alterPkRegex =
+    /ALTER\s+TABLE\s+(?:([`"\w]+)\.)?([`"\w]+)\s+ADD\s+(?:CONSTRAINT\s+[`"\w]+\s+)?PRIMARY\s+KEY\s*\(([^)]+)\)/gi;
+  let alterPkMatch: RegExpExecArray | null;
+  while ((alterPkMatch = alterPkRegex.exec(cleanSql)) !== null) {
+    const schemaName = stripQuotes(alterPkMatch[1] ?? 'public');
+    const tableName = stripQuotes(alterPkMatch[2] ?? '');
+    const colList = alterPkMatch[3] ?? '';
+    if (!tableName || !colList) continue;
+    const entity = getOrCreateEntity(tableName, schemaName);
+    for (const token of colList.split(',')) {
+      const colName = stripQuotes(token.trim().split(/\s+/)[0] ?? '');
+      if (!colName) continue;
+      const existingCol = entity.columns.find((c) => c.name.toLowerCase() === colName.toLowerCase());
+      if (existingCol) {
+        existingCol.isPrimaryKey = true;
+        existingCol.nullable = false;
+      } else {
+        entity.columns.push({
+          name: colName,
+          type: 'KEY',
+          nullable: false,
+          isPrimaryKey: true,
+        });
+      }
+    }
+  }
+
+  return [...entityMap.values()];
+}
+
+function stripSqlComments(sql: string): string {
+  return sql.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\r\n]*/g, ' ');
+}
+
+function extractBalancedParensContent(input: string, openIndex: number): string | null {
+  if (input[openIndex] !== '(') return null;
+  let depth = 0;
+  let inSingleQuote = false;
+  for (let i = openIndex; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === "'" && input[i - 1] !== '\\') {
+      inSingleQuote = !inSingleQuote;
+      continue;
+    }
+    if (inSingleQuote) continue;
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        return input.slice(openIndex + 1, i);
+      }
+    }
+  }
+  return null;
+}
+
+function pushUniqueRelation(list: DbRelation[], rel: DbRelation): void {
+  const exists = list.some(
+    (item) =>
+      item.field.toLowerCase() === rel.field.toLowerCase() &&
+      item.targetTable.toLowerCase() === rel.targetTable.toLowerCase(),
+  );
+  if (!exists) list.push(rel);
 }
 
 function isPrismaScalar(typeName: string): boolean {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { detectMultiCategoryConflicts } from '../conflict-detector.js';
 import { linkCrossFileGraph, type FileLinkMetadata } from '../graph-linker.js';
+import { mergeDbEntities } from '../scan-helpers.js';
 
 describe('linkCrossFileGraph', () => {
   it('resolves cross-file IMPORTS, CALLS, IMPLEMENTS, path aliases, and USES_TABLE edges', () => {
@@ -226,5 +227,49 @@ describe('detectMultiCategoryConflicts', () => {
     expect(stateConflict).toBeDefined();
     expect(stateConflict?.dominantPattern).toContain('Zustand');
     expect(stateConflict?.resolution).toBe('pending');
+  });
+});
+
+describe('mergeDbEntities', () => {
+  it('deduplicates tables across SQL DDL, ALTER scripts, and JPA entities while resolving class aliases', () => {
+    const merged = mergeDbEntities([
+      {
+        tableName: 'CM_CONTRACT',
+        schemaName: 'public',
+        mappedSymbolId: 'db/01.ddl_contract.sql::CM_CONTRACT',
+        columns: [{ name: 'CONTRACT_ID', type: 'VARCHAR2(50)', nullable: false, isPrimaryKey: true }],
+        relations: [],
+      },
+      {
+        tableName: 'cm_mig_batch',
+        schemaName: 'jpa',
+        mappedSymbolId: 'src/entity/CmMigBatch.java::CmMigBatch',
+        columns: [{ name: 'batch_id', type: 'String', nullable: true, isPrimaryKey: false }],
+        relations: [{ field: 'contract_id', targetTable: 'CmContract', kind: 'many-to-one' }],
+      },
+      {
+        tableName: 'CM_MIG_BATCH',
+        schemaName: 'public',
+        mappedSymbolId: 'db/02.ddl_cm_mig_batch.sql::CM_MIG_BATCH',
+        columns: [{ name: 'BATCH_ID', type: 'VARCHAR2(50)', nullable: false, isPrimaryKey: true }],
+        relations: [],
+      },
+      {
+        tableName: 'cm_contract',
+        schemaName: 'jpa',
+        mappedSymbolId: 'src/entity/CmContract.java::CmContract',
+        columns: [],
+        relations: [],
+      },
+    ]);
+
+    expect(merged).toHaveLength(2);
+    const batch = merged.find((e) => e.tableName.toUpperCase() === 'CM_MIG_BATCH');
+    expect(batch).toMatchObject({
+      tableName: 'CM_MIG_BATCH',
+      schemaName: 'public',
+      columns: [{ name: 'batch_id', type: 'VARCHAR2(50)', isPrimaryKey: true, nullable: false }],
+      relations: [{ field: 'contract_id', targetTable: 'CM_CONTRACT', kind: 'many-to-one' }],
+    });
   });
 });

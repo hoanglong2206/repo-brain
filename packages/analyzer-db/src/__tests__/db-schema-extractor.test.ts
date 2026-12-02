@@ -64,4 +64,35 @@ describe('DbSchemaExtractor', () => {
       relations: [{ field: 'customer', targetTable: 'Customer', kind: 'many-to-one' }],
     });
   });
+
+  it('extracts Oracle/Postgres SQL CONSTRAINT PRIMARY KEY, ALTER TABLE FOREIGN KEY, comments, and compound types', async () => {
+    const oracleDdl = `
+      -- Batch header table
+      CREATE TABLE CM_MIG_BATCH (
+        BATCH_ID VARCHAR2(50) NOT NULL,
+        TOTAL_AMOUNT NUMBER(19, 2),
+        CONTRACT_ID VARCHAR2(50) NOT NULL,
+        CONSTRAINT PK_CM_MIG_BATCH PRIMARY KEY (BATCH_ID)
+      ) TABLESPACE USERS;
+
+      /* Foreign key applied separately via ALTER TABLE */
+      ALTER TABLE CM_MIG_BATCH
+        ADD CONSTRAINT FK_BATCH_CONTRACT FOREIGN KEY (CONTRACT_ID) REFERENCES CM_CONTRACT(CONTRACT_ID);
+    `;
+
+    const entities = await extractor.extract(
+      'src/main/resources/db.migration/02.ddl_cm_mig_batch.sql',
+      oracleDdl,
+    );
+    expect(entities).toHaveLength(1);
+    expect(entities[0]).toMatchObject({
+      tableName: 'CM_MIG_BATCH',
+      columns: [
+        { name: 'BATCH_ID', type: 'VARCHAR2(50)', isPrimaryKey: true, nullable: false },
+        { name: 'TOTAL_AMOUNT', type: 'NUMBER(19, 2)', isPrimaryKey: false, nullable: true },
+        { name: 'CONTRACT_ID', type: 'VARCHAR2(50)', isPrimaryKey: false, nullable: false },
+      ],
+      relations: [{ field: 'CONTRACT_ID', targetTable: 'CM_CONTRACT', kind: 'many-to-one' }],
+    });
+  });
 });

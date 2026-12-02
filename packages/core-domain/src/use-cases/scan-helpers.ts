@@ -133,6 +133,115 @@ export function computeSemanticFingerprint(
   return [...exportedSigs, '|', ...routeEdges, '|', ...dbSigs].join('\n');
 }
 
+/**
+ * Deduplicate and fuse DB entities extracted across SQL DDL, ALTER scripts,
+ * Prisma/Drizzle schemas, and JPA @Entity classes into one canonical entry per table.
+ */
+export function mergeDbEntities(entities: DbEntity[]): DbEntity[] {
+  if (entities.length === 0) return [];
+
+  const aliasToCanonicalLower = new Map<string, string>();
+  const canonicalDisplayName = new Map<string, string>();
+
+  for (const entity of entities) {
+    const key = entity.tableName.toLowerCase();
+    const prevName = canonicalDisplayName.get(key);
+    const isSqlOrSchema = entity.schemaName !== 'jpa' && entity.schemaName !== 'alter';
+    if (!prevName || isSqlOrSchema) {
+      canonicalDisplayName.set(key, entity.tableName);
+    }
+
+    if (entity.mappedSymbolId?.includes('::')) {
+      const symbolName = entity.mappedSymbolId.split('::').pop() ?? '';
+      if (symbolName) {
+        aliasToCanonicalLower.set(symbolName.toLowerCase(), key);
+      }
+    }
+    aliasToCanonicalLower.set(key, key);
+    aliasToCanonicalLower.set(key.replace(/_/g, ''), key);
+  }
+
+  const mergedMap = new Map<string, DbEntity>();
+
+  for (const incoming of entities) {
+    const key = incoming.tableName.toLowerCase();
+    const existing = mergedMap.get(key);
+
+    if (!existing) {
+      mergedMap.set(key, {
+        tableName: canonicalDisplayName.get(key) ?? incoming.tableName,
+        schemaName: incoming.schemaName,
+        mappedSymbolId: incoming.mappedSymbolId,
+        columns: incoming.columns.map((c) => ({ ...c })),
+        relations: incoming.relations.map((r) => ({
+          ...r,
+          targetTable: resolveAliasTable(r.targetTable, aliasToCanonicalLower, canonicalDisplayName),
+        })),
+      });
+      continue;
+    }
+
+    const incomingIsAuthoritative =
+      incoming.schemaName !== 'jpa' && incoming.schemaName !== 'alter';
+    if (incomingIsAuthoritative && (existing.schemaName === 'jpa' || existing.schemaName === 'alter' || existing.schemaName === 'public')) {
+      existing.schemaName = incoming.schemaName;
+    }
+    if (incomingIsAuthoritative && incoming.mappedSymbolId && existing.mappedSymbolId?.endsWith('.java::' + (existing.mappedSymbolId.split('::').pop() ?? ''))) {
+      existing.mappedSymbolId = incoming.mappedSymbolId;
+    } else if (!existing.mappedSymbolId && incoming.mappedSymbolId) {
+      existing.mappedSymbolId = incoming.mappedSymbolId;
+    }
+
+    for (const col of incoming.columns) {
+      const prevCol = existing.columns.find((c) => c.name.toLowerCase() === col.name.toLowerCase());
+      if (!prevCol) {
+        existing.columns.push({ ...col });
+      } else {
+        prevCol.isPrimaryKey = prevCol.isPrimaryKey || col.isPrimaryKey;
+        prevCol.nullable = prevCol.nullable && col.nullable;
+        if (prevCol.type === 'KEY' && col.type !== 'KEY') {
+          prevCol.type = col.type;
+        } else if (incomingIsAuthoritative && col.type !== 'KEY') {
+          prevCol.type = col.type;
+        }
+      }
+    }
+
+    for (const rel of incoming.relations) {
+      const resolvedTarget = resolveAliasTable(
+        rel.targetTable,
+        aliasToCanonicalLower,
+        canonicalDisplayName,
+      );
+      const duplicate = existing.relations.some(
+        (r) =>
+          r.field.toLowerCase() === rel.field.toLowerCase() &&
+          r.targetTable.toLowerCase() === resolvedTarget.toLowerCase(),
+      );
+      if (!duplicate) {
+        existing.relations.push({
+          field: rel.field,
+          targetTable: resolvedTarget,
+          kind: rel.kind,
+        });
+      }
+    }
+  }
+
+  return [...mergedMap.values()];
+}
+
+function resolveAliasTable(
+  rawTarget: string,
+  aliasToLower: Map<string, string>,
+  displayNameByLower: Map<string, string>,
+): string {
+  const lower = rawTarget.toLowerCase();
+  const matchedKey = aliasToLower.get(lower) ?? aliasToLower.get(lower.replace(/_/g, ''));
+  if (!matchedKey) return rawTarget;
+  return displayNameByLower.get(matchedKey) ?? rawTarget;
+}
+
 function detectFallbackLanguage(filePath: string): string {
   const lower = filePath.toLowerCase();
   if (lower.endsWith('.ts') || lower.endsWith('.tsx')) return 'typescript';

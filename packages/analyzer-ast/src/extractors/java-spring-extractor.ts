@@ -57,6 +57,16 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
         tableHints.add(tableAnnoMatch[1]);
       }
 
+      // Extract SQL table hints from @Query / native SQL strings
+      const sqlRefRegex = /\b(?:FROM|INTO|UPDATE|JOIN)\s+([a-zA-Z_][a-zA-Z0-9_]*)/gi;
+      let sqlRefMatch: RegExpExecArray | null;
+      while ((sqlRefMatch = sqlRefRegex.exec(line)) !== null) {
+        const tbl = sqlRefMatch[1];
+        if (tbl && tbl.length > 2 && !/^(select|where|values|set|dual)$/i.test(tbl)) {
+          tableHints.add(tbl);
+        }
+      }
+
       // Capture class-level @RequestMapping("/v1/...") before class declaration
       if (!seenClassDecl) {
         const classReqMap =
@@ -68,18 +78,19 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
       }
 
       const typeMatch =
-        /^(public\s+)?(abstract\s+)?(class|interface|record)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+extends\s+([^{]+?))?(?:\s+implements\s+([^{]+?))?\s*(?:\{|$)/.exec(
+        /^(public\s+)?(abstract\s+)?(class|interface|record|enum)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+extends\s+([^{]+?))?(?:\s+implements\s+([^{]+?))?\s*(?:\{|$)/.exec(
           line,
         );
       if (typeMatch?.[4]) {
         seenClassDecl = true;
-        const isInterface = typeMatch[3] === 'interface';
+        const typeKind = typeMatch[3];
+        const isInterface = typeKind === 'interface';
         const className = typeMatch[4];
         const sym: SymbolNode = {
           id: `${normalizedPath}::${className}`,
           filePath: normalizedPath,
           name: className,
-          kind: isInterface ? 'interface' : 'class',
+          kind: isInterface ? 'interface' : typeKind === 'enum' ? 'type' : 'class',
           signature: line.replace(/\{$/, '').trim(),
           startLine: lineNumber,
           endLine: lineNumber,
@@ -121,13 +132,30 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
         continue;
       }
 
-      // Spring DI field declarations: `private final OrderService orderService;`
+      // Spring DI field declarations: `private final OrderService orderService;` or `private OrderRepository repo;`
       const fieldMatch =
         /^(?:private|protected|public)\s+(?:final\s+)?([A-Z][A-Za-z0-9_]*)(?:<[^>]+>)?\s+([a-z][A-Za-z0-9_]*)\s*(?:=|;)/.exec(
           line,
         );
       if (fieldMatch?.[1] && fieldMatch[2]) {
-        fieldTypes.set(fieldMatch[2], fieldMatch[1]);
+        const depType = fieldMatch[1];
+        fieldTypes.set(fieldMatch[2], depType);
+        if (
+          /(Service|UseCase|Repository|Mapper|Manager|Gateway|Client|Handler|Helper|Facade)$/.test(
+            depType,
+          )
+        ) {
+          edges.push({
+            sourceId: currentClassId ?? fileNodeId,
+            targetId: depType,
+            edgeType: 'CALLS',
+            weight: 0.85,
+          });
+          importBindings.push({
+            specifier: depType,
+            importedNames: [depType],
+          });
+        }
         continue;
       }
 
@@ -247,22 +275,56 @@ function joinRoutePaths(prefix: string, subPath: string): string {
 }
 
 function inferJavaRoleTag(filePath: string, content: string, symbols: SymbolNode[]): string {
+  const lower = filePath.toLowerCase();
+  if (lower.includes('test.java') || lower.includes('/test/')) return 'test';
   if (
     content.includes('@RestController') ||
     content.includes('@Controller') ||
     symbols.some((s) => s.kind === 'route') ||
-    filePath.toLowerCase().includes('controller')
+    lower.includes('controller')
   ) {
     return 'controller';
   }
-  if (content.includes('@Service') || filePath.toLowerCase().includes('service')) return 'service';
+  if (
+    lower.includes('/constant/') ||
+    lower.includes('/constants/') ||
+    lower.includes('/enum/') ||
+    symbols.every((s) => s.kind === 'type')
+  ) {
+    return 'constant';
+  }
+  if (
+    lower.includes('/dto/') ||
+    lower.includes('/request/') ||
+    lower.includes('/response/') ||
+    lower.includes('/vo/') ||
+    lower.includes('/payload/')
+  ) {
+    return 'dto';
+  }
+  if (
+    lower.includes('/config/') ||
+    lower.includes('/configuration/') ||
+    content.includes('@Configuration')
+  ) {
+    return 'config';
+  }
   if (
     content.includes('@Repository') ||
     content.includes('@Entity') ||
-    filePath.toLowerCase().includes('repository')
+    lower.includes('repository') ||
+    lower.includes('/entity/') ||
+    lower.includes('/dao/')
   ) {
     return 'persistence';
   }
-  if (filePath.includes('Test.java')) return 'test';
+  if (
+    content.includes('@Service') ||
+    lower.includes('service') ||
+    lower.includes('usecase') ||
+    lower.includes('/application/')
+  ) {
+    return 'service';
+  }
   return 'module';
 }

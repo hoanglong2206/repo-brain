@@ -6,6 +6,7 @@ import type {
   DirectoryMapNode,
   DirectoryPurposeCategory,
   FileNode,
+  NormalizedDirectoryPattern,
 } from '@repo-brain/core-domain';
 
 const MAX_EVIDENCE_PATHS = 5;
@@ -30,6 +31,8 @@ interface MutableDirectoryNode {
   languageCounts: Map<string, number>;
   roleCounts: Map<string, number>;
   evidencePaths: string[];
+  directFileNames: string[];
+  childDirs: Set<string>;
 }
 
 interface PurposeClassification {
@@ -84,19 +87,19 @@ const DIRECTORY_PURPOSES: Record<string, PurposeClassification> = {
   },
   features: {
     category: 'features',
-    purpose: 'Chứa các module được tổ chức theo tính năng sản phẩm.',
+    purpose: 'Chứa các module được tổ chức theo từng tính năng sản phẩm.',
     layer: 'presentation',
     confidence: 0.95,
   },
   controller: {
     category: 'routes',
-    purpose: 'Tiếp nhận HTTP requests và định tuyến tới tầng xử lý nghiệp vụ.',
+    purpose: 'Tiếp nhận HTTP/REST requests, validate đầu vào và điều phối tới Service.',
     layer: 'presentation',
     confidence: 0.95,
   },
   controllers: {
     category: 'routes',
-    purpose: 'Tiếp nhận HTTP requests và định tuyến tới tầng xử lý nghiệp vụ.',
+    purpose: 'Tiếp nhận HTTP/REST requests, validate đầu vào và điều phối tới Service.',
     layer: 'presentation',
     confidence: 0.95,
   },
@@ -120,13 +123,13 @@ const DIRECTORY_PURPOSES: Record<string, PurposeClassification> = {
   },
   routes: {
     category: 'routes',
-    purpose: 'Chứa định nghĩa route hoặc endpoint.',
+    purpose: 'Chứa định nghĩa route hoặc HTTP endpoint.',
     layer: 'presentation',
     confidence: 0.95,
   },
   routers: {
     category: 'routes',
-    purpose: 'Chứa định nghĩa route hoặc endpoint.',
+    purpose: 'Chứa định nghĩa route hoặc HTTP endpoint.',
     layer: 'presentation',
     confidence: 0.95,
   },
@@ -138,7 +141,7 @@ const DIRECTORY_PURPOSES: Record<string, PurposeClassification> = {
   },
   hooks: {
     category: 'hooks',
-    purpose: 'Chứa hooks dùng chung hoặc theo tính năng.',
+    purpose: 'Chứa React hooks quản lý state/query theo tính năng hoặc dùng chung.',
     layer: 'application',
     confidence: 0.9,
   },
@@ -150,7 +153,7 @@ const DIRECTORY_PURPOSES: Record<string, PurposeClassification> = {
   },
   application: {
     category: 'services',
-    purpose: 'Điều phối use cases và luồng xử lý ở tầng ứng dụng.',
+    purpose: 'Điều phối use cases, services và luồng xử lý ở tầng ứng dụng.',
     layer: 'application',
     confidence: 0.95,
   },
@@ -168,13 +171,37 @@ const DIRECTORY_PURPOSES: Record<string, PurposeClassification> = {
   },
   services: {
     category: 'services',
-    purpose: 'Chứa logic dịch vụ hoặc tích hợp.',
+    purpose: 'Chứa logic dịch vụ xử lý nghiệp vụ hoặc tích hợp.',
     layer: 'application',
-    confidence: 0.9,
+    confidence: 0.92,
   },
   service: {
     category: 'services',
-    purpose: 'Chứa logic dịch vụ hoặc tích hợp.',
+    purpose: 'Chứa logic dịch vụ xử lý nghiệp vụ hoặc tích hợp.',
+    layer: 'application',
+    confidence: 0.92,
+  },
+  impl: {
+    category: 'services',
+    purpose: 'Chứa các class triển khai cụ thể (*Impl) cho Service / Port interface.',
+    layer: 'application',
+    confidence: 0.94,
+  },
+  scheduler: {
+    category: 'services',
+    purpose: 'Chứa các tác vụ lập lịch định kỳ (cron jobs / batch runners).',
+    layer: 'application',
+    confidence: 0.92,
+  },
+  job: {
+    category: 'services',
+    purpose: 'Chứa background jobs xử lý bất đồng bộ.',
+    layer: 'application',
+    confidence: 0.9,
+  },
+  batch: {
+    category: 'services',
+    purpose: 'Chứa các luồng xử lý dữ liệu theo lô (batch processing).',
     layer: 'application',
     confidence: 0.9,
   },
@@ -186,7 +213,7 @@ const DIRECTORY_PURPOSES: Record<string, PurposeClassification> = {
   },
   domain: {
     category: 'source',
-    purpose: 'Chứa mô hình domain và quy tắc nghiệp vụ cốt lõi.',
+    purpose: 'Chứa mô hình domain, entities và quy tắc nghiệp vụ cốt lõi.',
     layer: 'domain',
     confidence: 0.95,
   },
@@ -210,7 +237,7 @@ const DIRECTORY_PURPOSES: Record<string, PurposeClassification> = {
   },
   infrastructure: {
     category: 'source',
-    purpose: 'Triển khai adapter kết nối DB, file system và dịch vụ ngoài.',
+    purpose: 'Triển khai adapter kết nối DB, file system, cache và dịch vụ ngoài.',
     layer: 'infrastructure',
     confidence: 0.95,
   },
@@ -220,15 +247,51 @@ const DIRECTORY_PURPOSES: Record<string, PurposeClassification> = {
     layer: 'infrastructure',
     confidence: 0.94,
   },
+  security: {
+    category: 'configuration',
+    purpose: 'Xử lý xác thực, phân quyền, JWT/OAuth và security filters.',
+    layer: 'infrastructure',
+    confidence: 0.94,
+  },
+  filter: {
+    category: 'source',
+    purpose: 'HTTP filters / middleware xử lý request trước khi vào controller.',
+    layer: 'infrastructure',
+    confidence: 0.9,
+  },
+  interceptor: {
+    category: 'source',
+    purpose: 'Interceptors chặn và bổ sung context/logging cho request.',
+    layer: 'infrastructure',
+    confidence: 0.9,
+  },
+  client: {
+    category: 'services',
+    purpose: 'Client gọi API / Feign / REST tới các microservice bên ngoài.',
+    layer: 'infrastructure',
+    confidence: 0.9,
+  },
+  kafka: {
+    category: 'services',
+    purpose: 'Producer/Consumer tích hợp event streaming qua Kafka.',
+    layer: 'infrastructure',
+    confidence: 0.92,
+  },
   repository: {
     category: 'data',
-    purpose: 'Tầng truy cập dữ liệu và thao tác repository.',
+    purpose: 'Tầng truy cập dữ liệu, định nghĩa query & thao tác tới Database.',
     layer: 'data',
     confidence: 0.95,
   },
   repositories: {
     category: 'data',
-    purpose: 'Tầng truy cập dữ liệu và thao tác repository.',
+    purpose: 'Tầng truy cập dữ liệu, định nghĩa query & thao tác tới Database.',
+    layer: 'data',
+    confidence: 0.95,
+  },
+  dao: {
+    category: 'data',
+    purpose: 'Data Access Objects thao tác trực tiếp với Database.',
     layer: 'data',
     confidence: 0.95,
   },
@@ -250,21 +313,29 @@ const DIRECTORY_PURPOSES: Record<string, PurposeClassification> = {
     layer: 'data',
     confidence: 0.96,
   },
+  migration: {
+    category: 'data',
+    purpose: 'Chứa các script migration (DDL/DML) thay đổi cấu trúc & dữ liệu DB.',
+    layer: 'data',
+    confidence: 0.96,
+  },
   migrations: {
     category: 'data',
     purpose: 'Chứa các migration thay đổi cấu trúc dữ liệu.',
     layer: 'data',
     confidence: 0.95,
   },
-  models: {
-    category: 'data',
-    purpose: 'Chứa model hoặc cấu trúc dữ liệu.',
-    layer: 'data',
-    confidence: 0.9,
-  },
+  models: { category: 'data', purpose: 'Chứa model hoặc cấu trúc dữ liệu.', layer: 'data', confidence: 0.9 },
+  model: { category: 'data', purpose: 'Chứa model hoặc cấu trúc dữ liệu.', layer: 'data', confidence: 0.9 },
   shared: {
     category: 'library',
     purpose: 'Chứa thành phần dùng chung giữa nhiều module/tính năng.',
+    layer: 'shared',
+    confidence: 0.92,
+  },
+  common: {
+    category: 'library',
+    purpose: 'Chứa tiện ích, hằng số và base classes dùng chung toàn hệ thống.',
     layer: 'shared',
     confidence: 0.92,
   },
@@ -274,23 +345,26 @@ const DIRECTORY_PURPOSES: Record<string, PurposeClassification> = {
     layer: 'shared',
     confidence: 0.9,
   },
-  utils: {
-    category: 'library',
-    purpose: 'Chứa hàm tiện ích thuần túy dùng chung.',
-    layer: 'shared',
-    confidence: 0.9,
-  },
+  utils: { category: 'library', purpose: 'Chứa hàm tiện ích thuần túy dùng chung.', layer: 'shared', confidence: 0.9 },
+  util: { category: 'library', purpose: 'Chứa hàm tiện ích thuần túy dùng chung.', layer: 'shared', confidence: 0.9 },
+  helper: { category: 'library', purpose: 'Các helper chuẩn hóa xử lý lặp lại.', layer: 'shared', confidence: 0.9 },
   constant: {
     category: 'configuration',
-    purpose: 'Chứa hằng số, danh mục và endpoint constants.',
+    purpose: 'Chứa các hằng số, mã lỗi, enum trạng thái và loại nghiệp vụ.',
     layer: 'shared',
-    confidence: 0.92,
+    confidence: 0.95,
   },
   constants: {
     category: 'configuration',
-    purpose: 'Chứa hằng số, danh mục và endpoint constants.',
+    purpose: 'Chứa các hằng số, mã lỗi, enum trạng thái và loại nghiệp vụ.',
     layer: 'shared',
-    confidence: 0.92,
+    confidence: 0.95,
+  },
+  enum: {
+    category: 'configuration',
+    purpose: 'Chứa các kiểu liệt kê (Enum) dùng chung trong nghiệp vụ.',
+    layer: 'shared',
+    confidence: 0.95,
   },
   types: {
     category: 'library',
@@ -300,27 +374,53 @@ const DIRECTORY_PURPOSES: Record<string, PurposeClassification> = {
   },
   dto: {
     category: 'library',
-    purpose: 'Data Transfer Objects dùng trao đổi giữa các tầng.',
+    purpose: 'Data Transfer Objects dùng trao đổi payload giữa API và các tầng.',
+    layer: 'shared',
+    confidence: 0.95,
+  },
+  request: {
+    category: 'library',
+    purpose: 'Các class/type biểu diễn payload Request đầu vào của API.',
     layer: 'shared',
     confidence: 0.93,
   },
-  assets: {
-    category: 'assets',
-    purpose: 'Chứa tài nguyên tĩnh của dự án.',
-    layer: 'presentation',
-    confidence: 0.95,
+  response: {
+    category: 'library',
+    purpose: 'Các class/type biểu diễn payload Response trả về từ API.',
+    layer: 'shared',
+    confidence: 0.93,
   },
+  mapper: {
+    category: 'library',
+    purpose: 'Chuyển đổi (mapping) dữ liệu giữa Entity, Domain Model và DTO.',
+    layer: 'shared',
+    confidence: 0.93,
+  },
+  exception: {
+    category: 'library',
+    purpose: 'Định nghĩa custom exceptions và bộ xử lý lỗi tập trung.',
+    layer: 'shared',
+    confidence: 0.93,
+  },
+  validator: {
+    category: 'library',
+    purpose: 'Kiểm tra tính hợp lệ của dữ liệu và quy tắc ràng buộc.',
+    layer: 'shared',
+    confidence: 0.92,
+  },
+  assets: { category: 'assets', purpose: 'Chứa tài nguyên tĩnh của dự án.', layer: 'presentation', confidence: 0.95 },
   public: {
     category: 'assets',
     purpose: 'Chứa tài nguyên tĩnh được phục vụ trực tiếp.',
     layer: 'presentation',
     confidence: 0.95,
   },
-  static: {
-    category: 'assets',
-    purpose: 'Chứa tài nguyên tĩnh của dự án.',
-    layer: 'presentation',
-    confidence: 0.95,
+  static: { category: 'assets', purpose: 'Chứa tài nguyên tĩnh của dự án.', layer: 'presentation', confidence: 0.95 },
+  resources: {
+    category: 'configuration',
+    purpose: 'Tài nguyên cấu hình (application.yml, migration SQL, i18n, templates).',
+    layer: 'tooling',
+    confidence: 0.92,
   },
   config: {
     category: 'configuration',
@@ -336,76 +436,26 @@ const DIRECTORY_PURPOSES: Record<string, PurposeClassification> = {
   },
   configuration: {
     category: 'configuration',
-    purpose: 'Chứa cấu hình ứng dụng hoặc công cụ phát triển.',
+    purpose: 'Chứa cấu hình ứng dụng hoặc Spring/module beans.',
     layer: 'tooling',
     confidence: 0.95,
   },
-  doc: {
-    category: 'documentation',
-    purpose: 'Chứa tài liệu dự án.',
-    layer: 'tooling',
-    confidence: 0.95,
-  },
-  docs: {
-    category: 'documentation',
-    purpose: 'Chứa tài liệu dự án.',
-    layer: 'tooling',
-    confidence: 0.95,
-  },
-  documentation: {
-    category: 'documentation',
-    purpose: 'Chứa tài liệu dự án.',
-    layer: 'tooling',
-    confidence: 0.95,
-  },
+  doc: { category: 'documentation', purpose: 'Chứa tài liệu dự án.', layer: 'tooling', confidence: 0.95 },
+  docs: { category: 'documentation', purpose: 'Chứa tài liệu dự án.', layer: 'tooling', confidence: 0.95 },
+  documentation: { category: 'documentation', purpose: 'Chứa tài liệu dự án.', layer: 'tooling', confidence: 0.95 },
   scripts: {
     category: 'scripts',
     purpose: 'Chứa script tự động hóa hoặc công cụ bảo trì.',
     layer: 'tooling',
     confidence: 0.95,
   },
-  tools: {
-    category: 'scripts',
-    purpose: 'Chứa công cụ hỗ trợ phát triển.',
-    layer: 'tooling',
-    confidence: 0.85,
-  },
-  source: {
-    category: 'source',
-    purpose: 'Chứa mã nguồn của dự án.',
-    layer: 'application',
-    confidence: 0.9,
-  },
-  src: {
-    category: 'source',
-    purpose: 'Chứa mã nguồn của dự án.',
-    layer: 'application',
-    confidence: 0.9,
-  },
-  test: {
-    category: 'tests',
-    purpose: 'Chứa kiểm thử tự động.',
-    layer: 'tooling',
-    confidence: 0.95,
-  },
-  tests: {
-    category: 'tests',
-    purpose: 'Chứa kiểm thử tự động.',
-    layer: 'tooling',
-    confidence: 0.95,
-  },
-  testing: {
-    category: 'tests',
-    purpose: 'Chứa kiểm thử tự động.',
-    layer: 'tooling',
-    confidence: 0.95,
-  },
-  __tests__: {
-    category: 'tests',
-    purpose: 'Chứa kiểm thử tự động.',
-    layer: 'tooling',
-    confidence: 0.99,
-  },
+  tools: { category: 'scripts', purpose: 'Chứa công cụ hỗ trợ phát triển.', layer: 'tooling', confidence: 0.85 },
+  source: { category: 'source', purpose: 'Chứa mã nguồn của dự án.', layer: 'application', confidence: 0.9 },
+  src: { category: 'source', purpose: 'Chứa mã nguồn chính của dự án.', layer: 'application', confidence: 0.9 },
+  test: { category: 'tests', purpose: 'Chứa kiểm thử tự động.', layer: 'tooling', confidence: 0.95 },
+  tests: { category: 'tests', purpose: 'Chứa kiểm thử tự động.', layer: 'tooling', confidence: 0.95 },
+  testing: { category: 'tests', purpose: 'Chứa kiểm thử tự động.', layer: 'tooling', confidence: 0.95 },
+  __tests__: { category: 'tests', purpose: 'Chứa kiểm thử tự động.', layer: 'tooling', confidence: 0.99 },
 };
 
 const APPLICATION_PURPOSES: Record<string, { purpose: string; layer: ArchitectureLayer }> = {
@@ -479,6 +529,8 @@ function createNode(path: string, parentPath: string | null): MutableDirectoryNo
     languageCounts: new Map(),
     roleCounts: new Map(),
     evidencePaths: [],
+    directFileNames: [],
+    childDirs: new Set(),
   };
 }
 
@@ -486,7 +538,8 @@ function countRecord(counts: Map<string, number>): Record<string, number> {
   return Object.fromEntries([...counts.entries()].sort(([a], [b]) => a.localeCompare(b)));
 }
 
-function classifyDirectory(path: string): PurposeClassification {
+function classifyDirectory(node: MutableDirectoryNode): PurposeClassification {
+  const path = node.path;
   if (path === '.') {
     return {
       category: 'project-root',
@@ -533,6 +586,20 @@ function classifyDirectory(path: string): PurposeClassification {
     };
   }
 
+  const hasImplChild = [...node.childDirs].some((c) => c.toLowerCase().endsWith('/impl'));
+  const hasInterfaceLikeFiles = node.directFileNames.some((n) =>
+    /Service\.java$|Repository\.java$|UseCase\.ts$/.test(n),
+  );
+  if (hasImplChild && hasInterfaceLikeFiles) {
+    return {
+      category: 'services',
+      purpose:
+        'Chứa các Interface định nghĩa contract dịch vụ và thư mục con impl/ chứa các class triển khai cụ thể.',
+      layer: 'application',
+      confidence: 0.95,
+    };
+  }
+
   for (let index = segments.length - 1; index >= 0; index -= 1) {
     const seg = segments[index] ?? '';
     const classification = DIRECTORY_PURPOSES[seg];
@@ -541,14 +608,123 @@ function classifyDirectory(path: string): PurposeClassification {
     if (seg.includes('service')) return DIRECTORY_PURPOSES['services']!;
     if (seg.includes('repo')) return DIRECTORY_PURPOSES['repositories']!;
     if (seg.includes('entity')) return DIRECTORY_PURPOSES['entity']!;
+    if (seg.includes('mig_')) return DIRECTORY_PURPOSES['migration']!;
+    if (seg.includes('dto')) return DIRECTORY_PURPOSES['dto']!;
+    if (seg.includes('constant') || seg.includes('enum')) return DIRECTORY_PURPOSES['constant']!;
+    if (seg.includes('security') || seg.includes('auth')) return DIRECTORY_PURPOSES['security']!;
+  }
+
+  // Infer from dominant file roles when folder is domain-named (e.g. `approval/`, `orders/`, `workflow/`)
+  const dominantRole = [...node.roleCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  if (dominantRole === 'controller') {
+    return {
+      category: 'routes',
+      purpose: `Module tiếp nhận API endpoints theo domain "${segments[segments.length - 1]}".`,
+      layer: 'presentation',
+      confidence: 0.85,
+    };
+  }
+  if (dominantRole === 'service') {
+    return {
+      category: 'services',
+      purpose: `Module xử lý nghiệp vụ cho domain "${segments[segments.length - 1]}".`,
+      layer: 'application',
+      confidence: 0.85,
+    };
+  }
+  if (dominantRole === 'persistence' || dominantRole === 'db-schema') {
+    return {
+      category: 'data',
+      purpose: `Module lưu trữ / schema DB cho domain "${segments[segments.length - 1]}".`,
+      layer: 'data',
+      confidence: 0.85,
+    };
+  }
+  if (dominantRole === 'ui') {
+    return {
+      category: 'components',
+      purpose: `Module giao diện cho tính năng "${segments[segments.length - 1]}".`,
+      layer: 'presentation',
+      confidence: 0.85,
+    };
   }
 
   return {
     category: 'unknown',
-    purpose: 'Chưa đủ dữ liệu để suy luận chức năng; xem ngữ cảnh các module liên quan.',
+    purpose: 'Chưa đủ dữ liệu để suy luận chức năng; xem các thư mục con hoặc file mẫu bên trong.',
     layer: 'unknown',
     confidence: 0,
   };
+}
+
+function buildNormalizedPatterns(nodes: Map<string, MutableDirectoryNode>): NormalizedDirectoryPattern[] {
+  const patterns: NormalizedDirectoryPattern[] = [];
+  const paths = [...nodes.keys()];
+
+  const implDirs = paths.filter((p) => p.toLowerCase().endsWith('/impl'));
+  if (implDirs.length > 0) {
+    patterns.push({
+      pattern: '<module>/service/*Service + impl/*ServiceImpl',
+      layer: 'application',
+      layerLabel: LAYER_LABELS.application,
+      description:
+        'Các service tách Interface hợp đồng ở thư mục cha và chứa class triển khai trong thư mục con impl/.',
+      matchedCount: implDirs.length,
+      examples: implDirs.slice(0, 3),
+    });
+  }
+
+  const controllerGroups = paths.filter((p) => /\/controller[^/]*$/i.test(p));
+  if (controllerGroups.length > 0) {
+    patterns.push({
+      pattern: 'interfaces/controller_*/<domain>/*Controller',
+      layer: 'presentation',
+      layerLabel: LAYER_LABELS.presentation,
+      description:
+        'REST Controllers được nhóm theo kênh/nhóm nghiệp vụ, nhận HTTP request và gọi xuống Application Service.',
+      matchedCount: controllerGroups.length,
+      examples: controllerGroups.slice(0, 3),
+    });
+  }
+
+  const featureDirs = paths.filter((p) => /\/features\/[^/]+$/i.test(p));
+  if (featureDirs.length > 0) {
+    patterns.push({
+      pattern: 'features/<feature>/{components,hooks,services,stores}',
+      layer: 'presentation',
+      layerLabel: LAYER_LABELS.presentation,
+      description:
+        'Kiến trúc Feature-Sliced: mỗi tính năng đóng gói UI components, React hooks, API services và store riêng.',
+      matchedCount: featureDirs.length,
+      examples: featureDirs.slice(0, 3),
+    });
+  }
+
+  const migrationDirs = paths.filter((p) => /\/(db\/migration|migrations)(\/|$)/i.test(p));
+  if (migrationDirs.length > 0) {
+    patterns.push({
+      pattern: 'db/migration/**/<DDL|DML>.sql',
+      layer: 'data',
+      layerLabel: LAYER_LABELS.data,
+      description: 'Tập hợp script migration đánh số tuần tự thay đổi cấu trúc & dữ liệu DB.',
+      matchedCount: migrationDirs.length,
+      examples: migrationDirs.slice(0, 3),
+    });
+  }
+
+  const constantDirs = paths.filter((p) => /\/(constant|constants|dto|enum)$/i.test(p));
+  if (constantDirs.length > 0) {
+    patterns.push({
+      pattern: '*/{constant,dto,enum}/*',
+      layer: 'shared',
+      layerLabel: LAYER_LABELS.shared,
+      description: 'Hằng số, enum trạng thái và DTO payload được tách riêng để tái sử dụng liên tầng.',
+      matchedCount: constantDirs.length,
+      examples: constantDirs.slice(0, 3),
+    });
+  }
+
+  return patterns;
 }
 
 function extractFilePathFromNodeId(nodeId: string): string | null {
@@ -568,7 +744,10 @@ function computeDirectoryDependencyFlows(
   edges: CodeEdge[],
   knownDirectories: Set<string>,
 ): DirectoryDependencyFlow[] {
-  const pairMap = new Map<string, { sourceDir: string; targetDir: string; edgeCount: number; edgeTypes: Set<string> }>();
+  const pairMap = new Map<
+    string,
+    { sourceDir: string; targetDir: string; edgeCount: number; edgeTypes: Set<string> }
+  >();
 
   for (const edge of edges) {
     const srcFile = extractFilePathFromNodeId(edge.sourceId);
@@ -618,6 +797,7 @@ export class DirectoryMapBuilder {
       const segments = normalizeFilePath(file.path);
       if (segments.length === 0) continue;
 
+      const fileName = segments[segments.length - 1] ?? '';
       const directorySegments = segments.slice(0, -1);
       const directoryPaths = ['.'];
       for (let index = 0; index < directorySegments.length; index += 1) {
@@ -628,6 +808,9 @@ export class DirectoryMapBuilder {
       for (const path of directoryPaths) {
         if (!nodes.has(path)) {
           nodes.set(path, createNode(path, parentPath));
+        }
+        if (parentPath) {
+          nodes.get(parentPath)?.childDirs.add(path);
         }
         parentPath = path;
       }
@@ -640,23 +823,27 @@ export class DirectoryMapBuilder {
         node.totalFileCount += 1;
         increment(node.languageCounts, file.lang || 'unknown');
         increment(node.roleCounts, file.roleTag || 'unknown');
-        if (file.isLegacy) node.legacyFileCount += 1;
         if (node.evidencePaths.length < MAX_EVIDENCE_PATHS) {
           node.evidencePaths.push(file.path.replace(/\\/g, '/'));
         }
+        if (file.isLegacy) node.legacyFileCount += 1;
       }
 
       const directNode = nodes.get(directDirectoryPath);
-      if (directNode) directNode.directFileCount += 1;
+      if (directNode) {
+        directNode.directFileCount += 1;
+        if (fileName) directNode.directFileNames.push(fileName);
+      }
     }
 
     const knownDirectories = new Set(nodes.keys());
     const dependencies = computeDirectoryDependencyFlows(edges, knownDirectories);
+    const normalizedPatterns = buildNormalizedPatterns(nodes);
 
     const directories: DirectoryMapNode[] = [...nodes.values()]
       .sort((a, b) => a.path.localeCompare(b.path))
       .map((node) => {
-        const classification = classifyDirectory(node.path);
+        const classification = classifyDirectory(node);
         return {
           path: node.path,
           parentPath: node.parentPath,
@@ -679,6 +866,7 @@ export class DirectoryMapBuilder {
       directoryCount: directories.length,
       directories,
       dependencies,
+      normalizedPatterns,
     };
   }
 }

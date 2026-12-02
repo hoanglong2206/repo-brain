@@ -1,3 +1,4 @@
+import type { DirectoryMap } from './directory-map.js';
 import type { DbEntity } from './graph.js';
 import type { TechnologyProfile } from './technology-profile.js';
 
@@ -72,6 +73,8 @@ export interface ContextPackInput {
   dbEntitiesCount: number;
   dbEntities?: DbEntity[];
   technologyProfile?: TechnologyProfile | null;
+  directoryMap?: DirectoryMap | null;
+  conventions?: ProjectConventionsSummary | null;
   filesCount: number;
   symbolsCount: number;
 }
@@ -114,8 +117,39 @@ export interface ProjectConventionsSummary {
   gitConventions: {
     currentBranch: string | null;
     branchPatterns: string[];
+    observedBranches: string[];
+    environmentBranches?: string[];
+    branchStructureSummary?: string;
     commitFormat: string;
     commitTypes: string[];
     sampleCommits: string[];
+  };
+  migrationNaming?: {
+    detected: boolean;
+    style: string;
+    examples: string[];
+    patterns?: Array<{
+      pattern: string;
+      description: string;
+      count: number;
+      examples: string[];
+    }>;
+  };
+  dbNaming?: {
+    tableStyle: string;
+    columnStyle: string;
+    examples: string[];
+    profiles?: Array<{
+      engineOrSchema: string;
+      tableCount: number;
+      tableStyle: string;
+      columnStyle: string;
+      examples: string[];
+    }>;
+  };
+  extraNaming?: {
+    constantStyle: string;
+    testStyle: string;
+    apiRouteStyle: string;
   };
 }

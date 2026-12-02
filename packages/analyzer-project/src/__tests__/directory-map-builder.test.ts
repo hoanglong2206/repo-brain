@@ -122,6 +122,27 @@ describe('DirectoryMapBuilder', () => {
       },
     ]);
   });
+
+  it('detects normalized module patterns for service+impl pairs and controller groups', () => {
+    const map = new DirectoryMapBuilder().build([
+      createFile('src/interfaces/controller_corp/OrderController.java', 'java', 'controller'),
+      createFile('src/application/service/OrderService.java', 'java', 'service'),
+      createFile('src/application/service/impl/OrderServiceImpl.java', 'java', 'service'),
+    ]);
+
+    expect(map.normalizedPatterns).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          pattern: '<module>/service/*Service + impl/*ServiceImpl',
+          matchedCount: 1,
+        }),
+        expect.objectContaining({
+          pattern: 'interfaces/controller_*/<domain>/*Controller',
+          matchedCount: 1,
+        }),
+      ]),
+    );
+  });
 });
 
 function createFile(path: string, lang: string, roleTag: string, isLegacy = false): FileNode {

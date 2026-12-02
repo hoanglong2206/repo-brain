@@ -349,6 +349,7 @@ describe('VercelLlmSynthesizer', () => {
     const apiFlow = res.flows.find((f) => f.name === 'API Flow: POST /orders');
     expect(apiFlow).toBeDefined();
     expect(apiFlow?.pathNodes).toEqual([
+      'route::POST /orders',
       'src/orders/order-controller.ts',
       'src/orders/order-service.ts',
       'src/orders/order-repo.ts',
@@ -362,5 +363,128 @@ describe('VercelLlmSynthesizer', () => {
       'apps/web/screens/CheckoutScreen.tsx',
       'apps/web/hooks/use-checkout.ts',
     ]);
+  });
+
+  it('excludes constant/dto files from business flows and follows reverse IMPLEMENTS from interface to ServiceImpl', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'repo-brain-llm-java-impl-'));
+    tempDirs.push(dir);
+
+    const synthesizer = new VercelLlmSynthesizer();
+    const res = await synthesizer.synthesize({
+      projectRoot: dir,
+      mode: 'deterministic-only',
+      files: [
+        {
+          path: 'src/controller/ConsentController.java',
+          lang: 'java',
+          contentHash: 'h1',
+          roleTag: 'controller',
+          isLegacy: false,
+          hotspotScore: 0,
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+        {
+          path: 'src/constant/AccountType.java',
+          lang: 'java',
+          contentHash: 'h2',
+          roleTag: 'constant',
+          isLegacy: false,
+          hotspotScore: 0,
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+        {
+          path: 'src/service/ConsentService.java',
+          lang: 'java',
+          contentHash: 'h3',
+          roleTag: 'service',
+          isLegacy: false,
+          hotspotScore: 0,
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+        {
+          path: 'src/service/impl/ConsentServiceImpl.java',
+          lang: 'java',
+          contentHash: 'h4',
+          roleTag: 'service',
+          isLegacy: false,
+          hotspotScore: 0,
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+        {
+          path: 'src/repository/ConsentRepository.java',
+          lang: 'java',
+          contentHash: 'h5',
+          roleTag: 'persistence',
+          isLegacy: false,
+          hotspotScore: 0,
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+      ],
+      symbols: [
+        {
+          id: 'src/controller/ConsentController.java::POST /v1/corp/consent-workflows',
+          filePath: 'src/controller/ConsentController.java',
+          name: 'POST /v1/corp/consent-workflows',
+          kind: 'route',
+          signature: '@PostMapping("/v1/corp/consent-workflows")',
+          startLine: 1,
+          endLine: 5,
+          exported: true,
+        },
+      ],
+      edges: [
+        {
+          sourceId: 'src/controller/ConsentController.java::ConsentController',
+          targetId: 'src/constant/AccountType.java::AccountType',
+          edgeType: 'IMPORTS',
+          weight: 1,
+        },
+        {
+          sourceId: 'src/controller/ConsentController.java::ConsentController',
+          targetId: 'src/service/ConsentService.java::ConsentService',
+          edgeType: 'CALLS',
+          weight: 0.9,
+        },
+        {
+          sourceId: 'src/service/impl/ConsentServiceImpl.java::ConsentServiceImpl',
+          targetId: 'src/service/ConsentService.java::ConsentService',
+          edgeType: 'IMPLEMENTS',
+          weight: 1,
+        },
+        {
+          sourceId: 'src/service/impl/ConsentServiceImpl.java::ConsentServiceImpl',
+          targetId: 'src/repository/ConsentRepository.java::ConsentRepository',
+          edgeType: 'CALLS',
+          weight: 0.9,
+        },
+        {
+          sourceId: 'src/repository/ConsentRepository.java::ConsentRepository',
+          targetId: 'db::WF_REQUEST',
+          edgeType: 'USES_TABLE',
+          weight: 0.9,
+        },
+      ],
+      dbEntities: [
+        {
+          tableName: 'WF_REQUEST',
+          schemaName: 'public',
+          columns: [],
+          relations: [],
+          mappedSymbolId: null,
+        },
+      ],
+    });
+
+    const flow = res.flows.find((f) => f.name === 'API Flow: POST /v1/corp/consent-workflows');
+    expect(flow).toBeDefined();
+    expect(flow?.pathNodes).toEqual([
+      'route::POST /v1/corp/consent-workflows',
+      'src/controller/ConsentController.java',
+      'src/service/ConsentService.java',
+      'src/service/impl/ConsentServiceImpl.java',
+      'src/repository/ConsentRepository.java',
+      'db::WF_REQUEST',
+    ]);
+    expect(flow?.pathNodes).not.toContain('src/constant/AccountType.java');
   });
 });

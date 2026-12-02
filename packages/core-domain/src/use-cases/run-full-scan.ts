@@ -24,7 +24,7 @@ import type { IProjectProfiler } from '../ports/project-profiler.js';
 import type { IWorkspaceReader } from '../ports/workspace-reader.js';
 import { detectMultiCategoryConflicts } from './conflict-detector.js';
 import { type FileLinkMetadata, linkCrossFileGraph } from './graph-linker.js';
-import { DEFAULT_EXCLUDE_DIRS, extractSingleFile } from './scan-helpers.js';
+import { DEFAULT_EXCLUDE_DIRS, extractSingleFile, mergeDbEntities } from './scan-helpers.js';
 
 export type ScanPhase =
   'walking' | 'technology' | 'ast' | 'db' | 'git' | 'storage' | 'llm' | 'completed';
@@ -184,11 +184,13 @@ export class RunFullScanUseCase {
         }
       }
 
+      const mergedDbEntities = mergeDbEntities(allDbEntities);
+
       const linkedEdges = linkCrossFileGraph({
         files: fileNodes,
         symbols: allSymbols,
         rawEdges,
-        dbEntities: allDbEntities,
+        dbEntities: mergedDbEntities,
         fileMetaMap,
         pathAliases,
       });
@@ -206,7 +208,7 @@ export class RunFullScanUseCase {
       await this.graphRepository.upsertFiles(fileNodes);
       await this.graphRepository.upsertSymbols(allSymbols);
       await this.graphRepository.upsertEdges(linkedEdges);
-      await this.graphRepository.upsertDbEntities(allDbEntities);
+      await this.graphRepository.upsertDbEntities(mergedDbEntities);
       await this.graphRepository.upsertCoChanges(gitResult.coChanges);
       await this.graphRepository.upsertConflicts(mergedConflicts);
       for (const rule of existingRules) {
@@ -220,7 +222,7 @@ export class RunFullScanUseCase {
         files: fileNodes,
         symbols: allSymbols,
         edges: linkedEdges,
-        dbEntities: allDbEntities,
+        dbEntities: mergedDbEntities,
       });
 
       await this.graphRepository.upsertBusinessFlows(synthesis.flows);
@@ -246,7 +248,7 @@ export class RunFullScanUseCase {
         filesCount: fileNodes.length,
         symbolsCount: allSymbols.length,
         edgesCount: linkedEdges.length,
-        dbEntitiesCount: allDbEntities.length,
+        dbEntitiesCount: mergedDbEntities.length,
         flowsCount: synthesis.flows.length,
         conflicts: mergedConflicts,
         namingRules: gitResult.namingRules,

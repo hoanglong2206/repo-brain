@@ -50,9 +50,19 @@ export interface DirectoryDependencyFlow {
   edgeTypes: string[];
 }
 
+export interface NormalizedDirectoryPattern {
+  pattern: string;
+  layer: ArchitectureLayer;
+  layerLabel: string;
+  description: string;
+  matchedCount: number;
+  examples: string[];
+}
+
 export interface DirectoryMap {
   indexedFilesCount: number;
   directoryCount: number;
   directories: DirectoryMapNode[];
   dependencies?: DirectoryDependencyFlow[];
+  normalizedPatterns?: NormalizedDirectoryPattern[];
 }

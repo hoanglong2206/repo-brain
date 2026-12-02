@@ -12,6 +12,7 @@ import {
   DEFAULT_EXCLUDE_DIRS,
   computeSemanticFingerprint,
   extractSingleFile,
+  mergeDbEntities,
 } from './scan-helpers.js';
 
 function normalizePosixPath(filePath: string): string {
@@ -271,7 +272,10 @@ export class RunIncrementalSyncUseCase {
         await this.graphRepository.upsertFiles([bundle.fileNode]);
         await this.graphRepository.replaceFileSymbols(relPath, bundle.symbols);
         if (bundle.dbEntities.length > 0) {
-          await this.graphRepository.upsertDbEntities(bundle.dbEntities);
+          const existingDb = await this.graphRepository.getDbEntities();
+          await this.graphRepository.upsertDbEntities(
+            mergeDbEntities([...existingDb, ...bundle.dbEntities]),
+          );
         }
 
         updatedBundles.push({
