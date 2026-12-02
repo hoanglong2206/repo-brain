@@ -3,6 +3,8 @@ import { Database, Search } from 'lucide-react';
 import type { BusinessFlowDto, DbEntityDto } from '@repo-brain/contracts';
 import { Badge, Card, CardContent, Input } from '@/component/ui';
 
+type FlowCategoryFilter = 'all' | 'api' | 'ui' | 'verified';
+
 export interface FlowSidebarProps {
   flows: BusinessFlowDto[];
   dbEntities: DbEntityDto[];
@@ -19,17 +21,41 @@ export function FlowSidebar({
   onInspectDbEntity,
 }: FlowSidebarProps) {
   const [filterText, setFilterText] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<FlowCategoryFilter>('all');
+
+  const counts = useMemo(() => {
+    let api = 0;
+    let ui = 0;
+    let verified = 0;
+    for (const flow of flows) {
+      if (flow.name.startsWith('API Flow:')) api += 1;
+      if (flow.name.startsWith('UI Flow:')) ui += 1;
+      if (flow.verified) verified += 1;
+    }
+    return { api, ui, verified };
+  }, [flows]);
 
   const filteredFlows = useMemo(() => {
     const q = filterText.trim().toLowerCase();
-    if (!q) return flows;
-    return flows.filter(
-      (flow) =>
+    return flows.filter((flow) => {
+      if (categoryFilter === 'api' && !flow.name.startsWith('API Flow:')) return false;
+      if (categoryFilter === 'ui' && !flow.name.startsWith('UI Flow:')) return false;
+      if (categoryFilter === 'verified' && !flow.verified) return false;
+      if (!q) return true;
+      return (
         flow.name.toLowerCase().includes(q) ||
         flow.domain.toLowerCase().includes(q) ||
-        flow.summary.toLowerCase().includes(q),
-    );
-  }, [flows, filterText]);
+        flow.summary.toLowerCase().includes(q)
+      );
+    });
+  }, [flows, filterText, categoryFilter]);
+
+  const filterChips: Array<{ id: FlowCategoryFilter; label: string; count: number }> = [
+    { id: 'all', label: 'All', count: flows.length },
+    { id: 'api', label: 'API', count: counts.api },
+    { id: 'ui', label: 'UI', count: counts.ui },
+    { id: 'verified', label: 'Verified', count: counts.verified },
+  ];
 
   return (
     <Card className="flex h-[500px] min-w-0 flex-col overflow-hidden py-4 lg:col-span-4">
@@ -40,6 +66,29 @@ export function FlowSidebar({
               Flows ({filteredFlows.length}/{flows.length})
             </h2>
           </div>
+
+          {flows.length > 0 ? (
+            <div className="flex flex-wrap gap-1">
+              {filterChips.map((chip) => {
+                if (chip.id !== 'all' && chip.count === 0) return null;
+                const active = categoryFilter === chip.id;
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setCategoryFilter(chip.id)}
+                    className={`rounded-full border px-2 py-0.5 text-[10px] transition ${
+                      active
+                        ? 'border-indigo-500 bg-indigo-950/60 text-indigo-200'
+                        : 'border-border text-muted-foreground hover:border-slate-500'
+                    }`}
+                  >
+                    {chip.label} ({chip.count})
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
 
           {flows.length > 4 ? (
             <div className="relative">
@@ -77,7 +126,7 @@ export function FlowSidebar({
                         : ''
                     }`}
                   >
-                    {flow.verified ? 'Verified' : flow.domain}
+                    {flow.verified ? 'Verified' : `${flow.pathNodes.length} steps`}
                   </Badge>
                 </div>
                 <p className="mt-1.5 line-clamp-2 break-all text-[11px] leading-relaxed text-muted-foreground">
@@ -88,7 +137,7 @@ export function FlowSidebar({
 
             {filteredFlows.length === 0 ? (
               <div className="py-4 text-center text-xs text-muted-foreground">
-                No flows match &ldquo;{filterText}&rdquo;.
+                No flows match {filterText ? `"${filterText}"` : 'this filter'}.
               </div>
             ) : null}
           </div>
@@ -117,7 +166,7 @@ export function FlowSidebar({
             ))}
             {dbEntities.length === 0 ? (
               <div className="text-[11px] text-muted-foreground">
-                No Prisma or SQL schema entities detected.
+                No Prisma, SQL, Drizzle, or JPA schema entities detected.
               </div>
             ) : null}
           </div>

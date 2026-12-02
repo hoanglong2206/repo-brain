@@ -77,4 +77,35 @@ public class OrderController {
       ]),
     );
   });
+
+  it('combines class-level @RequestMapping prefixes and extracts JpaRepository entity hints in Java', async () => {
+    const extractor = new JavaSpringLanguageExtractor();
+
+    const controllerRes = await extractor.extract(
+      'src/main/java/com/example/WorkflowController.java',
+      `package com.example;
+@RestController
+@RequestMapping("/v1/workflows")
+public class WorkflowController {
+  @PostMapping("/approve")
+  public void approve() {}
+}
+`,
+    );
+    expect(controllerRes.edges).toContainEqual(
+      expect.objectContaining({
+        edgeType: 'EXPOSES_ROUTE',
+        targetId: 'route::POST /v1/workflows/approve',
+      }),
+    );
+
+    const repoRes = await extractor.extract(
+      'src/main/java/com/example/OrderRepository.java',
+      `package com.example;
+public interface OrderRepository extends JpaRepository<OrderEntity, Long> {}
+`,
+    );
+    expect(repoRes.roleTag).toBe('persistence');
+    expect(repoRes.tableHints).toContain('OrderEntity');
+  });
 });

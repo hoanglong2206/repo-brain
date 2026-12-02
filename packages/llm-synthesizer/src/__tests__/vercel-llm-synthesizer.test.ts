@@ -222,4 +222,145 @@ describe('VercelLlmSynthesizer', () => {
     expect(second.cacheHit).toBe(true);
     expect(receivedBodies).toHaveLength(1);
   });
+
+  it('traces directed BFS business flows for both Backend API routes and Frontend UI screens in deterministic mode', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'repo-brain-llm-flows-'));
+    tempDirs.push(dir);
+
+    const synthesizer = new VercelLlmSynthesizer();
+    const res = await synthesizer.synthesize({
+      projectRoot: dir,
+      mode: 'deterministic-only',
+      files: [
+        {
+          path: 'src/orders/order-controller.ts',
+          lang: 'typescript',
+          contentHash: 'h1',
+          roleTag: 'controller',
+          isLegacy: false,
+          hotspotScore: 0,
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+        {
+          path: 'src/orders/order-service.ts',
+          lang: 'typescript',
+          contentHash: 'h2',
+          roleTag: 'service',
+          isLegacy: false,
+          hotspotScore: 0,
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+        {
+          path: 'src/orders/order-repo.ts',
+          lang: 'typescript',
+          contentHash: 'h3',
+          roleTag: 'persistence',
+          isLegacy: false,
+          hotspotScore: 0,
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+        {
+          path: 'src/unrelated/audit-service.ts',
+          lang: 'typescript',
+          contentHash: 'h4',
+          roleTag: 'service',
+          isLegacy: false,
+          hotspotScore: 0,
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+        {
+          path: 'apps/web/screens/CheckoutScreen.tsx',
+          lang: 'typescript',
+          contentHash: 'h5',
+          roleTag: 'ui',
+          isLegacy: false,
+          hotspotScore: 0,
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+        {
+          path: 'apps/web/hooks/use-checkout.ts',
+          lang: 'typescript',
+          contentHash: 'h6',
+          roleTag: 'module',
+          isLegacy: false,
+          hotspotScore: 0,
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+      ],
+      symbols: [
+        {
+          id: 'src/orders/order-controller.ts::POST /orders',
+          filePath: 'src/orders/order-controller.ts',
+          name: 'POST /orders',
+          kind: 'route',
+          signature: 'app.post("/orders")',
+          startLine: 1,
+          endLine: 5,
+          exported: true,
+        },
+        {
+          id: 'apps/web/screens/CheckoutScreen.tsx::CheckoutScreen',
+          filePath: 'apps/web/screens/CheckoutScreen.tsx',
+          name: 'CheckoutScreen',
+          kind: 'component',
+          signature: 'function CheckoutScreen()',
+          startLine: 1,
+          endLine: 10,
+          exported: true,
+        },
+      ],
+      edges: [
+        {
+          sourceId: 'src/orders/order-controller.ts::__module__',
+          targetId: 'src/orders/order-service.ts::createOrder',
+          edgeType: 'CALLS',
+          weight: 1,
+        },
+        {
+          sourceId: 'src/orders/order-service.ts::createOrder',
+          targetId: 'src/orders/order-repo.ts::insertOrder',
+          edgeType: 'CALLS',
+          weight: 1,
+        },
+        {
+          sourceId: 'src/orders/order-repo.ts::insertOrder',
+          targetId: 'db::orders',
+          edgeType: 'USES_TABLE',
+          weight: 1,
+        },
+        {
+          sourceId: 'apps/web/screens/CheckoutScreen.tsx::__module__',
+          targetId: 'apps/web/hooks/use-checkout.ts::__module__',
+          edgeType: 'IMPORTS',
+          weight: 1,
+        },
+      ],
+      dbEntities: [
+        {
+          tableName: 'orders',
+          schemaName: 'public',
+          columns: [],
+          relations: [],
+          mappedSymbolId: null,
+        },
+      ],
+    });
+
+    const apiFlow = res.flows.find((f) => f.name === 'API Flow: POST /orders');
+    expect(apiFlow).toBeDefined();
+    expect(apiFlow?.pathNodes).toEqual([
+      'src/orders/order-controller.ts',
+      'src/orders/order-service.ts',
+      'src/orders/order-repo.ts',
+      'db::orders',
+    ]);
+    expect(apiFlow?.pathNodes).not.toContain('src/unrelated/audit-service.ts');
+
+    const uiFlow = res.flows.find((f) => f.name === 'UI Flow: CheckoutScreen');
+    expect(uiFlow).toBeDefined();
+    expect(uiFlow?.pathNodes).toEqual([
+      'apps/web/screens/CheckoutScreen.tsx',
+      'apps/web/hooks/use-checkout.ts',
+    ]);
+  });
 });

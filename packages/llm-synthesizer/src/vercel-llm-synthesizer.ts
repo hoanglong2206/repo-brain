@@ -8,6 +8,8 @@ import { generateObject } from 'ai';
 import { z } from 'zod';
 import type {
   BusinessFlow,
+  CodeEdge,
+  EdgeType,
   ExemplarItem,
   FileNode,
   ILlmSynthesizer,
@@ -229,6 +231,7 @@ export function synthesizeDeterministic(
   input: LlmSynthesisInput,
 ): Omit<LlmSynthesisResult, 'cacheHit' | 'llmInvoked'> {
   const activeFiles = input.files.filter((f) => !f.isLegacy);
+  const activeFileMap = new Map(activeFiles.map((f) => [f.path, f]));
   const filesByRole = new Map<string, FileNode[]>();
   for (const file of activeFiles) {
     const group = filesByRole.get(file.roleTag) ?? [];
@@ -243,39 +246,62 @@ export function synthesizeDeterministic(
     symbolsByFile.set(sym.filePath, list);
   }
 
+  const adjacency = buildFileAdjacency(input.edges, activeFileMap);
   const flows: BusinessFlow[] = [];
+  const seenFlowIds = new Set<string>();
+  const pushFlow = (flow: BusinessFlow): void => {
+    if (seenFlowIds.has(flow.id)) return;
+    seenFlowIds.add(flow.id);
+    flows.push(flow);
+  };
+
+  // 1. Trace real call/import/DB paths starting from Backend API Routes
   const routeSymbols = input.symbols.filter((s) => s.kind === 'route');
+  for (const routeSym of routeSymbols.slice(0, 14)) {
+    const domain = inferDomainFromPath(routeSym.filePath);
+    const traced = traceDirectedFlowChain(routeSym.filePath, adjacency, activeFileMap, 4, 6);
+    const pathNodes =
+      traced.length > 1
+        ? traced
+        : buildFallbackDomainChain(routeSym.filePath, domain, activeFiles);
 
-  if (routeSymbols.length > 0) {
-    for (const routeSym of routeSymbols.slice(0, 12)) {
-      const domain = inferDomainFromPath(routeSym.filePath);
-      const relatedServices = activeFiles
-        .filter((f) => f.roleTag === 'service' && (f.path.includes(domain) || flows.length < 4))
-        .slice(0, 2)
-        .map((f) => f.path);
-      const relatedPersistence = activeFiles
-        .filter((f) => f.roleTag === 'persistence')
-        .slice(0, 2)
-        .map((f) => f.path);
+    pushFlow({
+      id: `flow_${slugify(routeSym.name)}`,
+      name: `API Flow: ${routeSym.name}`,
+      domain,
+      entryPointId: routeSym.id,
+      pathNodes,
+      summary: `Entry route ${routeSym.name} in ${routeSym.filePath} traced across ${pathNodes.length} step(s).`,
+      verified: false,
+    });
+  }
 
-      const pathNodes = Array.from(
-        new Set([routeSym.filePath, ...relatedServices, ...relatedPersistence]),
-      );
+  // 2. Trace real UI component/screen -> hook -> service chains for Frontend / Desktop apps
+  const uiEntryFiles = selectUiEntryFiles(activeFiles, symbolsByFile);
+  for (const entryFile of uiEntryFiles.slice(0, 8)) {
+    const traced = traceDirectedFlowChain(entryFile.path, adjacency, activeFileMap, 3, 5);
+    if (traced.length < 2 && routeSymbols.length > 0) continue;
 
-      flows.push({
-        id: `flow_${slugify(routeSym.name)}`,
-        name: `API Flow: ${routeSym.name}`,
-        domain,
-        entryPointId: routeSym.id,
-        pathNodes,
-        summary: `Entry route ${routeSym.name} in ${routeSym.filePath} routed across ${pathNodes.length} module(s).`,
-        verified: false,
-      });
-    }
-  } else {
-    // Fallback deterministic flow grouped by top-level directories/domains
+    const domain = inferDomainFromPath(entryFile.path);
+    const entryName =
+      symbolsByFile.get(entryFile.path)?.find((s) => s.exported)?.name ??
+      fileBaseLabel(entryFile.path);
+    pushFlow({
+      id: `flow_ui_${slugify(entryFile.path)}`,
+      name: `UI Flow: ${entryName}`,
+      domain,
+      entryPointId: symbolsByFile.get(entryFile.path)?.[0]?.id ?? null,
+      pathNodes: traced,
+      summary: `UI entrypoint ${entryFile.path} traced across ${traced.length} linked module(s).`,
+      verified: false,
+    });
+  }
+
+  // 3. Fallback when repo has neither HTTP routes nor recognized UI screens
+  if (flows.length === 0) {
     const domainGroups = new Map<string, FileNode[]>();
     for (const file of activeFiles) {
+      if (file.roleTag === 'test') continue;
       const domain = inferDomainFromPath(file.path);
       const list = domainGroups.get(domain) ?? [];
       list.push(file);
@@ -284,16 +310,18 @@ export function synthesizeDeterministic(
 
     for (const [domain, files] of [...domainGroups.entries()].slice(0, 8)) {
       const sorted = [...files].sort((a, b) => rolePriority(a.roleTag) - rolePriority(b.roleTag));
-      const nodes = sorted.slice(0, 5).map((f) => f.path);
-      if (nodes.length === 0) continue;
+      const rootFile = sorted[0];
+      if (!rootFile) continue;
+      const traced = traceDirectedFlowChain(rootFile.path, adjacency, activeFileMap, 3, 5);
+      const nodes = traced.length > 1 ? traced : sorted.slice(0, 5).map((f) => f.path);
       const firstSym = symbolsByFile.get(nodes[0]!)?.[0];
-      flows.push({
+      pushFlow({
         id: `flow_${slugify(domain)}`,
         name: `${capitalize(domain)} Domain Flow`,
         domain,
         entryPointId: firstSym?.id ?? null,
         pathNodes: nodes,
-        summary: `Deterministic module chain across ${nodes.length} active files in domain "${domain}".`,
+        summary: `Module flow across ${nodes.length} active nodes in domain "${domain}".`,
         verified: false,
       });
     }
@@ -340,11 +368,173 @@ export function synthesizeDeterministic(
     .join(', ');
 
   return {
-    architectureSummary: `Analyzed ${activeFiles.length} active files (${input.symbols.length} symbols, ${input.edges.length} edges, ${input.dbEntities.length} DB entities). Layer distribution: ${roleSummary || 'general'}.`,
+    architectureSummary: `Analyzed ${activeFiles.length} active files (${input.symbols.length} symbols, ${input.edges.length} cross-module edges, ${input.dbEntities.length} DB entities). Traced ${flows.length} business flow(s) across layers (${roleSummary || 'general'}).`,
     domainGlossary,
     flows,
     exemplars,
   };
+}
+
+interface DirectedTarget {
+  nodeId: string;
+  edgeType: EdgeType;
+}
+
+const EDGE_TYPE_PRIORITY: Record<EdgeType, number> = {
+  CALLS: 0,
+  USES_TABLE: 1,
+  IMPLEMENTS: 2,
+  IMPORTS: 3,
+  EXPOSES_ROUTE: 4,
+};
+
+function buildFileAdjacency(
+  edges: CodeEdge[],
+  activeFileMap: Map<string, FileNode>,
+): Map<string, DirectedTarget[]> {
+  const adjacency = new Map<string, Map<string, EdgeType>>();
+
+  for (const edge of edges) {
+    const sourceFile = extractFilePath(edge.sourceId);
+    if (!sourceFile || !activeFileMap.has(sourceFile)) continue;
+
+    let targetNode: string | null = null;
+    if (edge.targetId.startsWith('db::')) {
+      targetNode = edge.targetId;
+    } else {
+      const targetFile = extractFilePath(edge.targetId);
+      if (targetFile && targetFile !== sourceFile && activeFileMap.has(targetFile)) {
+        const targetMeta = activeFileMap.get(targetFile);
+        if (targetMeta?.roleTag !== 'test') {
+          targetNode = targetFile;
+        }
+      }
+    }
+
+    if (!targetNode) continue;
+
+    let targets = adjacency.get(sourceFile);
+    if (!targets) {
+      targets = new Map();
+      adjacency.set(sourceFile, targets);
+    }
+
+    const prevType = targets.get(targetNode);
+    if (!prevType || EDGE_TYPE_PRIORITY[edge.edgeType] < EDGE_TYPE_PRIORITY[prevType]) {
+      targets.set(targetNode, edge.edgeType);
+    }
+  }
+
+  const sortedMap = new Map<string, DirectedTarget[]>();
+  for (const [sourceFile, targetMap] of adjacency) {
+    const items = [...targetMap.entries()]
+      .map(([nodeId, edgeType]) => ({ nodeId, edgeType }))
+      .sort((a, b) => EDGE_TYPE_PRIORITY[a.edgeType] - EDGE_TYPE_PRIORITY[b.edgeType]);
+    sortedMap.set(sourceFile, items);
+  }
+  return sortedMap;
+}
+
+function traceDirectedFlowChain(
+  startFile: string,
+  adjacency: Map<string, DirectedTarget[]>,
+  activeFileMap: Map<string, FileNode>,
+  maxDepth: number,
+  maxNodes: number,
+): string[] {
+  const ordered: string[] = [startFile];
+  const visited = new Set<string>([startFile]);
+  const dbNodes: string[] = [];
+  const queue: Array<{ node: string; depth: number }> = [{ node: startFile, depth: 0 }];
+
+  while (queue.length > 0 && ordered.length + dbNodes.length < maxNodes) {
+    const current = queue.shift();
+    if (!current || current.depth >= maxDepth) continue;
+
+    const neighbors = adjacency.get(current.node) ?? [];
+    for (const neighbor of neighbors) {
+      if (visited.has(neighbor.nodeId)) continue;
+      visited.add(neighbor.nodeId);
+
+      if (neighbor.nodeId.startsWith('db::')) {
+        if (!dbNodes.includes(neighbor.nodeId)) dbNodes.push(neighbor.nodeId);
+        continue;
+      }
+
+      if (ordered.length + dbNodes.length >= maxNodes) break;
+      ordered.push(neighbor.nodeId);
+      queue.push({ node: neighbor.nodeId, depth: current.depth + 1 });
+    }
+  }
+
+  const fileOrder = ordered.slice().sort((a, b) => {
+    if (a === startFile) return -1;
+    if (b === startFile) return 1;
+    const roleA = activeFileMap.get(a)?.roleTag ?? 'module';
+    const roleB = activeFileMap.get(b)?.roleTag ?? 'module';
+    return rolePriority(roleA) - rolePriority(roleB);
+  });
+
+  return [...fileOrder, ...dbNodes].slice(0, maxNodes);
+}
+
+function buildFallbackDomainChain(
+  routeFile: string,
+  domain: string,
+  activeFiles: FileNode[],
+): string[] {
+  const relatedServices = activeFiles
+    .filter((f) => f.roleTag === 'service' && f.path.includes(domain))
+    .slice(0, 2)
+    .map((f) => f.path);
+  const relatedPersistence = activeFiles
+    .filter((f) => f.roleTag === 'persistence' && f.path.includes(domain))
+    .slice(0, 2)
+    .map((f) => f.path);
+
+  return Array.from(new Set([routeFile, ...relatedServices, ...relatedPersistence]));
+}
+
+function selectUiEntryFiles(
+  activeFiles: FileNode[],
+  symbolsByFile: Map<string, SymbolNode[]>,
+): FileNode[] {
+  const isEntryCandidate = (file: FileNode): boolean => {
+    if (file.roleTag === 'test') return false;
+    const lower = file.path.toLowerCase();
+    if (
+      lower.includes('/screens/') ||
+      lower.includes('/pages/') ||
+      lower.endsWith('/app.tsx') ||
+      lower === 'src/app.tsx'
+    ) {
+      return true;
+    }
+    if (file.roleTag === 'ui') {
+      const syms = symbolsByFile.get(file.path) ?? [];
+      return syms.some((s) => s.kind === 'component' && s.exported);
+    }
+    return false;
+  };
+
+  return activeFiles
+    .filter(isEntryCandidate)
+    .sort((a, b) => {
+      const score = (p: string) =>
+        /screens|pages|app\.tsx/i.test(p) ? 0 : /features/i.test(p) ? 1 : 2;
+      return score(a.path) - score(b.path) || a.path.localeCompare(b.path);
+    });
+}
+
+function extractFilePath(nodeId: string): string | null {
+  if (nodeId.startsWith('db::') || nodeId.startsWith('route::')) return null;
+  const sepIndex = nodeId.indexOf('::');
+  return (sepIndex >= 0 ? nodeId.slice(0, sepIndex) : nodeId).replace(/\\/g, '/');
+}
+
+function fileBaseLabel(filePath: string): string {
+  const clean = filePath.split('/').pop() ?? filePath;
+  return clean.replace(/\.[^.]+$/, '');
 }
 
 function readCache(cacheFile: string): Record<string, CacheEntry> {

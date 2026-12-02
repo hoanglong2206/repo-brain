@@ -28,6 +28,8 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
 
     let currentClassId: string | undefined;
     let currentScopeId: string | undefined;
+    let classRoutePrefix = '';
+    let seenClassDecl = false;
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]?.trim() ?? '';
@@ -55,11 +57,22 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
         tableHints.add(tableAnnoMatch[1]);
       }
 
+      // Capture class-level @RequestMapping("/v1/...") before class declaration
+      if (!seenClassDecl) {
+        const classReqMap =
+          /^@RequestMapping\s*\(\s*(?:(?:value|path)\s*=\s*)?["']([^"']+)["']/.exec(line);
+        if (classReqMap?.[1]) {
+          classRoutePrefix = classReqMap[1];
+          continue;
+        }
+      }
+
       const typeMatch =
-        /^(public\s+)?(abstract\s+)?(class|interface|record)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+implements\s+([^{]+))?/.exec(
+        /^(public\s+)?(abstract\s+)?(class|interface|record)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+extends\s+([^{]+?))?(?:\s+implements\s+([^{]+?))?\s*(?:\{|$)/.exec(
           line,
         );
       if (typeMatch?.[4]) {
+        seenClassDecl = true;
         const isInterface = typeMatch[3] === 'interface';
         const className = typeMatch[4];
         const sym: SymbolNode = {
@@ -80,8 +93,20 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
           tableHints.add(className);
         }
 
-        if (typeMatch[5]) {
-          for (const iface of typeMatch[5].split(',')) {
+        // Extract Spring Data repository entity hints: `extends JpaRepository<Order, Long>`
+        const extendsClause = typeMatch[5];
+        if (extendsClause) {
+          const jpaMatch =
+            /(?:JpaRepository|CrudRepository|PagingAndSortingRepository|ReactiveCrudRepository)\s*<\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(
+              extendsClause,
+            );
+          if (jpaMatch?.[1]) {
+            tableHints.add(jpaMatch[1]);
+          }
+        }
+
+        if (typeMatch[6]) {
+          for (const iface of typeMatch[6].split(',')) {
             const trimmed = iface.trim().split(/[\s<]/)[0];
             if (trimmed) {
               edges.push({
@@ -107,30 +132,34 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
       }
 
       const routeAnnoMatch =
-        /^@(GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|RequestMapping)\s*\(\s*(?:value\s*=\s*)?["']([^"']+)["']/.exec(
+        /^@(GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|RequestMapping)\s*(?:\(\s*(?:(?:value|path)\s*=\s*)?(?:["']([^"']*)["'])?[^)]*\))?/.exec(
           line,
         );
-      if (routeAnnoMatch?.[1] && routeAnnoMatch[2]) {
-        const methodVerb = routeAnnoMatch[1].replace('Mapping', '').toUpperCase();
-        const routePath = routeAnnoMatch[2];
-        const routeName = `${methodVerb} ${routePath}`;
-        symbols.push({
-          id: `${normalizedPath}::${routeName}`,
-          filePath: normalizedPath,
-          name: routeName,
-          kind: 'route',
-          signature: line,
-          startLine: lineNumber,
-          endLine: lineNumber,
-          exported: true,
-        });
-        edges.push({
-          sourceId: currentClassId ?? fileNodeId,
-          targetId: `route::${routeName}`,
-          edgeType: 'EXPOSES_ROUTE',
-          weight: 1,
-        });
-        continue;
+      if (routeAnnoMatch?.[1]) {
+        const rawMethod = routeAnnoMatch[1].replace('Mapping', '').toUpperCase();
+        const methodVerb = rawMethod === 'REQUEST' ? 'REQUEST' : rawMethod;
+        const subPath = routeAnnoMatch[2] ?? '';
+        if (subPath || classRoutePrefix) {
+          const combined = joinRoutePaths(classRoutePrefix, subPath);
+          const routeName = `${methodVerb} ${combined}`;
+          symbols.push({
+            id: `${normalizedPath}::${routeName}`,
+            filePath: normalizedPath,
+            name: routeName,
+            kind: 'route',
+            signature: line,
+            startLine: lineNumber,
+            endLine: lineNumber,
+            exported: true,
+          });
+          edges.push({
+            sourceId: currentClassId ?? fileNodeId,
+            targetId: `route::${routeName}`,
+            edgeType: 'EXPOSES_ROUTE',
+            weight: 1,
+          });
+          continue;
+        }
       }
 
       const methodMatch =
@@ -206,6 +235,15 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
       patternTags,
     };
   }
+}
+
+function joinRoutePaths(prefix: string, subPath: string): string {
+  const cleanPrefix = prefix.trim();
+  const cleanSub = subPath.trim();
+  if (!cleanPrefix) return cleanSub || '/';
+  if (!cleanSub) return cleanPrefix.startsWith('/') ? cleanPrefix : `/${cleanPrefix}`;
+  const joined = `${cleanPrefix}/${cleanSub}`.replace(/\/+/g, '/');
+  return joined.startsWith('/') ? joined : `/${joined}`;
 }
 
 function inferJavaRoleTag(filePath: string, content: string, symbols: SymbolNode[]): string {

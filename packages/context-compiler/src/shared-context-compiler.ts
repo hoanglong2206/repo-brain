@@ -80,6 +80,34 @@ function renderPlaybookMarkdown(input: ContextPackInput, compiledAt: string): st
           .join('\n\n')
       : '*(No business flows synthesized yet)*';
 
+  const classification = input.technologyProfile?.classification;
+  const classificationLines = classification
+    ? [
+        `- **Project Type:** ${classification.archetypeLabel}`,
+        `- **Purpose:** ${classification.purposeSummary}`,
+        ...(classification.primaryStack.length > 0
+          ? [`- **Primary Stack:** ${classification.primaryStack.join(', ')}`]
+          : []),
+      ]
+    : [];
+
+  const dbSection =
+    input.dbEntities && input.dbEntities.length > 0
+      ? input.dbEntities
+          .map((entity) => {
+            const cols = entity.columns
+              .slice(0, 10)
+              .map((c) => `${c.name}: ${c.type}${c.isPrimaryKey ? ' (PK)' : ''}`)
+              .join(', ');
+            const rels =
+              entity.relations.length > 0
+                ? ` | Relations: ${entity.relations.map((r) => `${r.field} -> ${r.targetTable}`).join(', ')}`
+                : '';
+            return `- **${entity.schemaName}.${entity.tableName}** (${entity.columns.length} cols): ${cols || 'no scalar columns'}${rels}`;
+          })
+          .join('\n')
+      : '';
+
   return [
     `# ${input.projectName} — Architecture Playbook`,
     '',
@@ -88,12 +116,14 @@ function renderPlaybookMarkdown(input: ContextPackInput, compiledAt: string): st
     '## 1. Architecture Overview',
     input.architectureOverview,
     '',
+    ...classificationLines,
     `- **Active Files Indexed:** ${input.filesCount}`,
     `- **Symbols Indexed:** ${input.symbolsCount}`,
     `- **Database Entities:** ${input.dbEntitiesCount}`,
     '',
     '## 2. Verified & Synthesized Business Flows',
     flowsSection,
+    ...(dbSection ? ['', '## 3. Database Schema Overview', dbSection] : []),
     '',
   ].join('\n');
 }

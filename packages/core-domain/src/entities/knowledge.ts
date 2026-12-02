@@ -1,3 +1,6 @@
+import type { DbEntity } from './graph.js';
+import type { TechnologyProfile } from './technology-profile.js';
+
 export interface BusinessFlow {
   id: string;
   name: string;
@@ -67,6 +70,8 @@ export interface ContextPackInput {
   approvedLearnedRules: LearnedRule[];
   businessFlows: BusinessFlow[];
   dbEntitiesCount: number;
+  dbEntities?: DbEntity[];
+  technologyProfile?: TechnologyProfile | null;
   filesCount: number;
   symbolsCount: number;
 }

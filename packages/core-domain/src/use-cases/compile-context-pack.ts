@@ -36,14 +36,16 @@ export class CompileContextPackUseCase {
         await this.graphRepository.markFilesLegacy(input.legacyIgnorePaths, true);
       }
 
-      const [files, conflicts, approvedRules, businessFlows, dbEntities, stats] = await Promise.all([
-        this.graphRepository.getFiles(),
-        this.graphRepository.getConflicts(),
-        this.graphRepository.getLearnedRules('approved'),
-        this.graphRepository.getBusinessFlows(),
-        this.graphRepository.getDbEntities(),
-        this.graphRepository.getStats(),
-      ]);
+      const [files, conflicts, approvedRules, businessFlows, dbEntities, stats, technologyProfile] =
+        await Promise.all([
+          this.graphRepository.getFiles(),
+          this.graphRepository.getConflicts(),
+          this.graphRepository.getLearnedRules('approved'),
+          this.graphRepository.getBusinessFlows(),
+          this.graphRepository.getDbEntities(),
+          this.graphRepository.getStats(),
+          this.graphRepository.getTechnologyProfile(),
+        ]);
 
       const legacyIgnore = Array.from(
         new Set([
@@ -78,6 +80,8 @@ export class CompileContextPackUseCase {
         approvedLearnedRules: approvedRules,
         businessFlows,
         dbEntitiesCount: dbEntities.length,
+        dbEntities,
+        technologyProfile,
         filesCount: stats.filesCount,
         symbolsCount: stats.symbolsCount,
       });
