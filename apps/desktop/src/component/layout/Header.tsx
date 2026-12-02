@@ -1,18 +1,15 @@
-import { FolderGit2, GitBranch, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
-import type { ProjectSummaryDto } from '@repo-brain/contracts';
-import { Badge, Tooltip, TooltipContent, TooltipTrigger } from '@/component/ui';
+import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/component/ui';
 import type { DesktopRouteMeta } from '@/constant';
 
 export interface HeaderProps {
   activeRouteMeta: DesktopRouteMeta | undefined;
-  activeProject: ProjectSummaryDto | null;
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
 }
 
 export function Header({
   activeRouteMeta,
-  activeProject,
   sidebarCollapsed,
   onToggleSidebar,
 }: HeaderProps) {
@@ -45,21 +42,6 @@ export function Header({
           </div>
         </div>
       </div>
-
-      {activeProject ? (
-        <div className="flex min-w-0 items-center gap-2">
-          <Badge variant="outline" className="max-w-64 gap-1.5 truncate font-mono text-xs">
-            <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
-            <span className="truncate">{activeProject.name}</span>
-          </Badge>
-          {activeProject.syncState?.currentBranch ? (
-            <Badge variant="secondary" className="gap-1 text-xs">
-              <GitBranch className="h-3 w-3 text-emerald-400" />
-              {activeProject.syncState.currentBranch}
-            </Badge>
-          ) : null}
-        </div>
-      ) : null}
     </header>
   );
 }

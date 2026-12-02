@@ -1,15 +1,15 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { DesktopLayout } from '@/component/layout';
-import { TooltipProvider } from '@/component/ui';
-import { DESKTOP_ROUTES } from '@/constant';
-import { useDaemonEvents, useProjects } from '@/hooks';
+import { Toaster, TooltipProvider } from '@/component/ui';
+import { DESKTOP_ROUTES, SIDEBAR_NAV_ROUTES } from '@/constant';
+import { ScanModal } from '@/features/scan-modal';
+import { useDaemonEvents } from '@/hooks';
 import { appQueryClient } from '@/lib/react-query';
 import {
-  ConventionReviewScreen,
-  FlowExplorerScreen,
-  ImpactSimulatorScreen,
-  ProjectOverviewScreen,
-  ScanDashboardScreen,
+  DashboardScreen,
+  ProjectListScreen,
+  ProjectWorkspaceScreen,
+  SettingsScreen,
 } from '@/screens';
 import { useDesktopStore } from '@/stores';
 
@@ -18,25 +18,30 @@ function DesktopShell() {
   const setActiveRoute = useDesktopStore((state) => state.setActiveRoute);
   const sidebarCollapsed = useDesktopStore((state) => state.sidebarCollapsed);
   const toggleSidebar = useDesktopStore((state) => state.toggleSidebar);
+  const openScanModal = useDesktopStore((state) => state.openScanModal);
 
   useDaemonEvents();
-  const { activeProject } = useProjects();
 
   return (
-    <DesktopLayout
-      routes={DESKTOP_ROUTES}
-      activeRoute={activeRoute}
-      activeProject={activeProject}
-      sidebarCollapsed={sidebarCollapsed}
-      onSelectRoute={setActiveRoute}
-      onToggleSidebar={toggleSidebar}
-    >
-      {activeRoute === 'overview' && <ProjectOverviewScreen />}
-      {activeRoute === 'scan' && <ScanDashboardScreen />}
-      {activeRoute === 'conventions' && <ConventionReviewScreen />}
-      {activeRoute === 'flows' && <FlowExplorerScreen />}
-      {activeRoute === 'impact' && <ImpactSimulatorScreen />}
-    </DesktopLayout>
+    <>
+      <DesktopLayout
+        routes={SIDEBAR_NAV_ROUTES}
+        allRoutes={DESKTOP_ROUTES}
+        activeRoute={activeRoute}
+        sidebarCollapsed={sidebarCollapsed}
+        onSelectRoute={setActiveRoute}
+        onToggleSidebar={toggleSidebar}
+        onOpenScanModal={openScanModal}
+      >
+        {activeRoute === 'dashboard' && <DashboardScreen />}
+        {activeRoute === 'projects' && <ProjectListScreen />}
+        {activeRoute === 'settings' && <SettingsScreen />}
+        {activeRoute === 'project' && <ProjectWorkspaceScreen />}
+      </DesktopLayout>
+
+      <ScanModal />
+      <Toaster />
+    </>
   );
 }
 

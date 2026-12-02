@@ -1,29 +1,30 @@
 import type { ReactNode } from 'react';
-import type { ProjectSummaryDto } from '@repo-brain/contracts';
 import type { DesktopRouteId, DesktopRouteMeta } from '@/constant';
 import { Header } from './Header';
 import { Sidebar } from './Sidebar';
 
 export interface DesktopLayoutProps {
   routes: readonly DesktopRouteMeta[];
+  allRoutes: readonly DesktopRouteMeta[];
   activeRoute: DesktopRouteId;
-  activeProject: ProjectSummaryDto | null;
   sidebarCollapsed: boolean;
   onSelectRoute: (routeId: DesktopRouteId) => void;
   onToggleSidebar: () => void;
+  onOpenScanModal: () => void;
   children: ReactNode;
 }
 
 export function DesktopLayout({
   routes,
+  allRoutes,
   activeRoute,
-  activeProject,
   sidebarCollapsed,
   onSelectRoute,
   onToggleSidebar,
+  onOpenScanModal,
   children,
 }: DesktopLayoutProps) {
-  const activeRouteMeta = routes.find((r) => r.id === activeRoute);
+  const activeRouteMeta = allRoutes.find((r) => r.id === activeRoute);
 
   return (
     <div className="flex h-screen overflow-hidden bg-background text-foreground">
@@ -32,12 +33,12 @@ export function DesktopLayout({
         activeRoute={activeRoute}
         collapsed={sidebarCollapsed}
         onSelectRoute={onSelectRoute}
+        onOpenScanModal={onOpenScanModal}
       />
 
       <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
         <Header
           activeRouteMeta={activeRouteMeta}
-          activeProject={activeProject}
           sidebarCollapsed={sidebarCollapsed}
           onToggleSidebar={onToggleSidebar}
         />

@@ -1,10 +1,9 @@
 import {
   Brain,
-  BookOpenText,
-  GitMerge,
-  Network,
-  Radar,
-  ShieldAlert,
+  FolderGit2,
+  LayoutDashboard,
+  Plus,
+  Settings,
   type LucideIcon,
 } from 'lucide-react';
 import { DaemonStatusPanel } from '@/component/shared';
@@ -12,11 +11,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/component/ui';
 import type { DesktopRouteId, DesktopRouteMeta } from '@/constant';
 
 const ROUTE_ICONS: Record<DesktopRouteId, LucideIcon> = {
-  overview: BookOpenText,
-  scan: Radar,
-  conventions: ShieldAlert,
-  flows: Network,
-  impact: GitMerge,
+  dashboard: LayoutDashboard,
+  projects: FolderGit2,
+  settings: Settings,
+  project: FolderGit2,
 };
 
 export interface SidebarProps {
@@ -24,9 +22,29 @@ export interface SidebarProps {
   activeRoute: DesktopRouteId;
   collapsed: boolean;
   onSelectRoute: (routeId: DesktopRouteId) => void;
+  onOpenScanModal: () => void;
 }
 
-export function Sidebar({ routes, activeRoute, collapsed, onSelectRoute }: SidebarProps) {
+export function Sidebar({
+  routes,
+  activeRoute,
+  collapsed,
+  onSelectRoute,
+  onOpenScanModal,
+}: SidebarProps) {
+  const scanButton = (
+    <button
+      type="button"
+      onClick={onOpenScanModal}
+      className={`flex w-full cursor-pointer items-center rounded-lg bg-primary text-sm font-medium text-primary-foreground shadow-sm transition hover:bg-primary/90 active:scale-[0.98] ${
+        collapsed ? 'justify-center p-2.5' : 'gap-2 px-3 py-2'
+      }`}
+    >
+      <Plus className="h-4 w-4 shrink-0" />
+      {!collapsed ? <span className="truncate">Scan Repository</span> : null}
+    </button>
+  );
+
   return (
     <aside
       className={`flex h-full shrink-0 flex-col justify-between border-r border-border bg-background/95 transition-[width,padding] duration-200 ${
@@ -48,10 +66,22 @@ export function Sidebar({ routes, activeRoute, collapsed, onSelectRoute }: Sideb
           ) : null}
         </div>
 
-        <nav className="w-full space-y-1.5">
+        <div>
+          {collapsed ? (
+            <Tooltip>
+              <TooltipTrigger asChild>{scanButton}</TooltipTrigger>
+              <TooltipContent side="right">Scan Repository</TooltipContent>
+            </Tooltip>
+          ) : (
+            scanButton
+          )}
+        </div>
+
+        <nav className="w-full space-y-1.5 border-t border-border/70 pt-4">
           {routes.map((route) => {
             const Icon = ROUTE_ICONS[route.id];
-            const isActive = activeRoute === route.id;
+            const isActive =
+              activeRoute === route.id || (route.id === 'projects' && activeRoute === 'project');
             const navButton = (
               <button
                 key={route.id}
