@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { Button } from '@/component/ui';
+import { toast } from '@/stores';
 
 export interface CopyButtonProps {
   text: string;
@@ -14,9 +15,10 @@ export function CopyButton({ text, label = 'Copy' }: CopyButtonProps) {
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
+      toast.success('Copied to clipboard');
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Ignore clipboard failures in restricted environments
+      toast.error('Clipboard copy failed');
     }
   };
 

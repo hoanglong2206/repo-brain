@@ -1,7 +1,7 @@
 import { AlertCircle, CheckCircle2, FolderOpen, GitBranch, Loader2, Play } from 'lucide-react';
 import type { LlmMode, SyncResultDto, ValidatePathResponseDto } from '@repo-brain/contracts';
 import { StatusBanner } from '@/component/shared';
-import { Badge, Button, Card, CardContent, Input, Progress, Select } from '@/component/ui';
+import { Badge, Button, Card, CardContent, Input, Progress, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/component/ui';
 import type { ScanProgressState } from '@/stores';
 import type { PathValidationStatus } from '../../hooks/use-scan-dashboard';
 
@@ -88,11 +88,16 @@ export function ScanControlsCard({
             <Select
               value={llmMode}
               disabled={!isPathValid || isScanning}
-              onChange={(e) => onLlmModeChange(e.target.value as LlmMode)}
+              onValueChange={(value) => onLlmModeChange(value as LlmMode)}
             >
-              <option value="deterministic-only">deterministic-only (Offline)</option>
-              <option value="ollama-local">ollama-local (Local LLM)</option>
-              <option value="cloud">cloud (Vercel AI SDK)</option>
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="deterministic-only">deterministic-only (Offline)</SelectItem>
+                <SelectItem value="ollama-local">ollama-local (Local LLM)</SelectItem>
+                <SelectItem value="cloud">cloud (Vercel AI SDK)</SelectItem>
+              </SelectContent>
             </Select>
           </div>
 

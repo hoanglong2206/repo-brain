@@ -4,7 +4,18 @@ import type {
   ProjectInsightDto,
   ProjectInsightPriority,
 } from '@repo-brain/contracts';
-import { Badge, Card, CardContent, CardHeader, CardTitle, Select } from '@/component/ui';
+import {
+  Badge,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/component/ui';
 
 const CATEGORY_LABELS: Record<ProjectInsightCategory, string> = {
   'analysis-coverage': 'Analysis coverage',
@@ -71,36 +82,38 @@ export function ImprovementPlanCard({ insights, isLoading, error }: ImprovementP
         ) : (
           <>
             <div className="grid gap-3 sm:grid-cols-2">
-              <label className="space-y-1 text-xs text-muted-foreground">
-                Category
-                <Select
-                  aria-label="Filter improvement suggestions by category"
-                  value={categoryFilter}
-                  onChange={(event) => setCategoryFilter(event.target.value)}
-                >
-                  <option value="all">All categories</option>
-                  {Object.entries(CATEGORY_LABELS).map(([category, label]) => (
-                    <option key={category} value={category}>
-                      {label}
-                    </option>
-                  ))}
+              <div className="space-y-1 text-xs text-muted-foreground">
+                <span>Category</span>
+                <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+                  <SelectTrigger aria-label="Filter improvement suggestions by category">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All categories</SelectItem>
+                    {Object.entries(CATEGORY_LABELS).map(([category, label]) => (
+                      <SelectItem key={category} value={category}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
                 </Select>
-              </label>
-              <label className="space-y-1 text-xs text-muted-foreground">
-                Priority
-                <Select
-                  aria-label="Filter improvement suggestions by priority"
-                  value={priorityFilter}
-                  onChange={(event) => setPriorityFilter(event.target.value)}
-                >
-                  <option value="all">All priorities</option>
-                  {Object.entries(PRIORITY_LABELS).map(([priority, label]) => (
-                    <option key={priority} value={priority}>
-                      {label}
-                    </option>
-                  ))}
+              </div>
+              <div className="space-y-1 text-xs text-muted-foreground">
+                <span>Priority</span>
+                <Select value={priorityFilter} onValueChange={setPriorityFilter}>
+                  <SelectTrigger aria-label="Filter improvement suggestions by priority">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All priorities</SelectItem>
+                    {Object.entries(PRIORITY_LABELS).map(([priority, label]) => (
+                      <SelectItem key={priority} value={priority}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
                 </Select>
-              </label>
+              </div>
             </div>
 
             {filteredInsights.length > 0 ? (

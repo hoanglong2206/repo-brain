@@ -1,6 +1,18 @@
 import { useMemo, useState } from 'react';
 import type { DependencyInventoryDto, DependencyType } from '@repo-brain/contracts';
-import { Badge, Card, CardContent, CardHeader, CardTitle, Input, Select } from '@/component/ui';
+import {
+  Badge,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/component/ui';
 
 const DEPENDENCY_TYPE_LABELS: Record<DependencyType, string> = {
   dependencies: 'Production',
@@ -94,17 +106,18 @@ export function DependencyInventoryCard({
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
                   />
-                  <Select
-                    aria-label="Filter dependencies by type"
-                    value={dependencyType}
-                    onChange={(event) => setDependencyType(event.target.value)}
-                  >
-                    <option value="all">All dependency types</option>
-                    {Object.entries(DEPENDENCY_TYPE_LABELS).map(([type, label]) => (
-                      <option key={type} value={type}>
-                        {label}
-                      </option>
-                    ))}
+                  <Select value={dependencyType} onValueChange={setDependencyType}>
+                    <SelectTrigger aria-label="Filter dependencies by type">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All dependency types</SelectItem>
+                      {Object.entries(DEPENDENCY_TYPE_LABELS).map(([type, label]) => (
+                        <SelectItem key={type} value={type}>
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
                   </Select>
                 </div>
 
