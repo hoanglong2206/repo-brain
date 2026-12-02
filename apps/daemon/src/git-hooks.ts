@@ -10,11 +10,9 @@ import type {
 
 const MANAGED_HOOKS = ['post-commit', 'post-merge', 'post-checkout'] as const;
 const CONTEXT_PACK_FILES = [
-  'PLAYBOOK.md',
-  'CONVENTIONS.json',
-  'GIT_RULES.json',
-  'EXEMPLARS.json',
-  'VERIFICATION.json',
+  'BUSINESS_FLOWS.md',
+  'PROJECT_SPEC.json',
+  'DB_SCHEMA.json',
 ] as const;
 
 export async function getProjectIntegrationStatus(

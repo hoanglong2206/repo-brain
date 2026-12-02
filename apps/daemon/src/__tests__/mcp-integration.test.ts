@@ -147,7 +147,7 @@ export function registerPaymentRoutes(app: { post: (p: string, fn: unknown) => v
       const playbook = GetProjectPlaybookOutputSchema.parse(
         extractJsonToolText(playbookRaw as { content?: Array<{ type: string; text?: string }> }),
       );
-      expect(playbook.playbookMarkdown).toContain('Architecture Playbook');
+      expect(playbook.playbookMarkdown).toContain('App 2 Task Routing & Business Flows');
       expect(playbook.playbookMarkdown).toContain('POST /payments');
 
       // 3. query_impact_subgraph

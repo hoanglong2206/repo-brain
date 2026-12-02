@@ -21,6 +21,7 @@ import {
   ValidatePathResponseDtoSchema,
 } from '@repo-brain/contracts';
 import { ConventionInspector, ProjectProfiler } from '@repo-brain/analyzer-project';
+import { mergeDbEntities } from '@repo-brain/core-domain';
 import {
   getProjectIntegrationStatus,
   installProjectGitHooks,
@@ -42,7 +43,10 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
   const conventionInspector = new ConventionInspector();
   const projectProfiler = new ProjectProfiler();
 
-  await app.register(cors, { origin: true });
+  await app.register(cors, {
+    origin: true,
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  });
   await app.register(websocket);
 
   // WebSocket progress hub
@@ -70,6 +74,16 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     return { projects: summaries };
   });
 
+  app.delete<{ Params: { id: string }; Querystring: { deleteArtifacts?: string } }>(
+    '/projects/:id',
+    async (req, reply) => {
+      const deleteArtifacts = req.query.deleteArtifacts === 'true';
+      const removed = registry.removeProject(req.params.id, { deleteArtifacts });
+      if (!removed) return reply.status(404).send({ error: 'Project not found' });
+      return { removed: true, id: req.params.id, deletedArtifacts: deleteArtifacts };
+    },
+  );
+
   app.get<{ Params: { id: string } }>('/projects/:id/directory-map', async (req, reply) => {
     const project = registry.getProjectById(req.params.id);
     if (!project) return reply.status(404).send({ error: 'Project not found' });
@@ -86,13 +100,14 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     const project = registry.getProjectById(req.params.id);
     if (!project) return reply.status(404).send({ error: 'Project not found' });
 
-    const [summary, files, symbols, edges, dbEntities] = await Promise.all([
+    const [summary, files, symbols, edges, rawDbEntities] = await Promise.all([
       buildProjectSummary(project),
       project.repository.getFiles(),
       project.repository.getAllSymbols(),
       project.repository.getAllEdges(),
       project.repository.getDbEntities(),
     ]);
+    const dbEntities = mergeDbEntities(rawDbEntities);
 
     const directoryMap = project.directoryMapBuilder.build(files, edges);
     const directoryMapDto = DirectoryMapDtoSchema.parse({
@@ -104,6 +119,7 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
       projectRoot: project.rootPath,
       files,
       symbols,
+      dbEntities,
       gitRules: project.metadata.gitRules,
       currentBranch: summary.syncState?.currentBranch ?? null,
     });
@@ -341,10 +357,26 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     const parsed = CompileContextPackRequestSchema.safeParse(req.body ?? {});
     if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
 
-    const verificationProfiles =
+    const [verificationProfiles, files, symbols, edges, dbEntities, syncState] = await Promise.all([
       project.metadata.verificationProfiles.length > 0
-        ? project.metadata.verificationProfiles
-        : await project.workspaceReader.detectVerificationProfiles(project.rootPath);
+        ? Promise.resolve(project.metadata.verificationProfiles)
+        : project.workspaceReader.detectVerificationProfiles(project.rootPath),
+      project.repository.getFiles(),
+      project.repository.getAllSymbols(),
+      project.repository.getAllEdges(),
+      project.repository.getDbEntities(),
+      project.repository.getSyncState(project.id),
+    ]);
+
+    const directoryMap = project.directoryMapBuilder.build(files, edges);
+    const conventions = await conventionInspector.analyze({
+      projectRoot: project.rootPath,
+      files,
+      symbols,
+      dbEntities,
+      gitRules: project.metadata.gitRules,
+      currentBranch: syncState?.currentBranch ?? null,
+    });
 
     const result = await project.compileContextPack.execute({
       projectRoot: project.rootPath,
@@ -357,6 +389,8 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
       gitRules: project.metadata.gitRules,
       exemplars: project.metadata.exemplars,
       verificationProfiles,
+      directoryMap,
+      conventions,
     });
 
     if (!result.ok) {

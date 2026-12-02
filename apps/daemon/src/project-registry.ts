@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createDefaultLanguageRegistry } from '@repo-brain/analyzer-ast';
@@ -152,6 +152,31 @@ export class ProjectRegistry {
     return [...this.projects.values()];
   }
 
+  removeProject(projectId: string, options?: { deleteArtifacts?: boolean }): boolean {
+    const existing = this.projects.get(projectId);
+    if (!existing) return false;
+    existing.repository.close();
+    this.projects.delete(projectId);
+    this.persistRegistry();
+
+    if (options?.deleteArtifacts) {
+      const repoBrainDir = join(existing.rootPath, '.repo-brain');
+      if (existsSync(repoBrainDir)) {
+        try {
+          rmSync(repoBrainDir, {
+            recursive: true,
+            force: true,
+            maxRetries: 5,
+            retryDelay: 50,
+          });
+        } catch {
+          // Non-fatal if OS still holds a transient lock on a SQLite WAL file
+        }
+      }
+    }
+    return true;
+  }
+
   resolveProjectForMcp(explicitRoot?: string): ManagedProject {
     const candidate =
       explicitRoot?.trim() ||
@@ -214,8 +239,26 @@ function loadExistingCompiledMetadata(projectRoot: string): ProjectCachedMetadat
   };
 
   try {
+    const specPath = join(sharedDir, 'PROJECT_SPEC.json');
+    if (existsSync(specPath)) {
+      const parsed = JSON.parse(readFileSync(specPath, 'utf8')) as {
+        generatedAt?: string;
+        architectureOverview?: string;
+        activeNamingRules?: NamingConventionRule[];
+        exemplars?: ExemplarItem[];
+        verificationProfiles?: VerificationProfileItem[];
+        gitRules?: GitRulesSummary;
+      };
+      metadata.compiledAt = parsed.generatedAt ?? null;
+      metadata.architectureSummary = parsed.architectureOverview;
+      metadata.namingRules = parsed.activeNamingRules ?? [];
+      metadata.exemplars = parsed.exemplars ?? [];
+      metadata.verificationProfiles = parsed.verificationProfiles ?? [];
+      if (parsed.gitRules) metadata.gitRules = parsed.gitRules;
+    }
+
     const convPath = join(sharedDir, 'CONVENTIONS.json');
-    if (existsSync(convPath)) {
+    if (!existsSync(specPath) && existsSync(convPath)) {
       const parsed = JSON.parse(readFileSync(convPath, 'utf8')) as {
         generatedAt?: string;
         activeNamingRules?: NamingConventionRule[];

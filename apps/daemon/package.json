@@ -13,11 +13,11 @@
     }
   },
   "scripts": {
-    "dev": "bun --watch src/main.ts",
+    "dev": "bun scripts/dev-daemon.mjs",
     "start": "node dist/main.js",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src",
+    "lint": "eslint src scripts",
     "test": "vitest run"
   },
   "dependencies": {

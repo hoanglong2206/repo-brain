@@ -34,11 +34,14 @@ export function createRepoBrainMcpServer(
       const correlationId = createCorrelationId('mcp');
       const project = getProject();
       const sharedDir = join(project.rootPath, '.repo-brain', 'shared');
-      const playbookPath = join(sharedDir, 'PLAYBOOK.md');
+      const flowsPackPath = join(sharedDir, 'BUSINESS_FLOWS.md');
+      const legacyPlaybookPath = join(sharedDir, 'PLAYBOOK.md');
 
-      let playbookMarkdown = existsSync(playbookPath)
-        ? readFileSync(playbookPath, 'utf8')
-        : `# ${project.name} Playbook (Uncompiled)\n\n${project.metadata.architectureSummary ?? 'Run scan and compile to generate PLAYBOOK.md.'}`;
+      let playbookMarkdown = existsSync(flowsPackPath)
+        ? readFileSync(flowsPackPath, 'utf8')
+        : existsSync(legacyPlaybookPath)
+          ? readFileSync(legacyPlaybookPath, 'utf8')
+          : `# ${project.name} Business Flows (Uncompiled)\n\n${project.metadata.architectureSummary ?? 'Run scan and compile to generate BUSINESS_FLOWS.md.'}`;
 
       if (domains && domains.length > 0) {
         const lines = playbookMarkdown.split('\n');
@@ -119,11 +122,18 @@ export function createRepoBrainMcpServer(
     async ({ category }) => {
       const correlationId = createCorrelationId('mcp');
       const project = getProject();
-      const exPath = join(project.rootPath, '.repo-brain', 'shared', 'EXEMPLARS.json');
+      const sharedDir = join(project.rootPath, '.repo-brain', 'shared');
+      const specPath = join(sharedDir, 'PROJECT_SPEC.json');
+      const legacyExPath = join(sharedDir, 'EXEMPLARS.json');
 
       let exemplars: ExemplarEntry[] = project.metadata.exemplars;
-      if (existsSync(exPath)) {
-        const parsed = JSON.parse(readFileSync(exPath, 'utf8')) as {
+      if (existsSync(specPath)) {
+        const parsed = JSON.parse(readFileSync(specPath, 'utf8')) as {
+          exemplars?: ExemplarEntry[];
+        };
+        exemplars = parsed.exemplars ?? exemplars;
+      } else if (existsSync(legacyExPath)) {
+        const parsed = JSON.parse(readFileSync(legacyExPath, 'utf8')) as {
           exemplars?: ExemplarEntry[];
         };
         exemplars = parsed.exemplars ?? exemplars;
@@ -157,11 +167,18 @@ export function createRepoBrainMcpServer(
     async ({ affectedPaths }) => {
       const correlationId = createCorrelationId('mcp');
       const project = getProject();
-      const verPath = join(project.rootPath, '.repo-brain', 'shared', 'VERIFICATION.json');
+      const sharedDir = join(project.rootPath, '.repo-brain', 'shared');
+      const specPath = join(sharedDir, 'PROJECT_SPEC.json');
+      const legacyVerPath = join(sharedDir, 'VERIFICATION.json');
 
       let profiles: VerificationProfileEntry[] = project.metadata.verificationProfiles;
-      if (existsSync(verPath)) {
-        const parsed = JSON.parse(readFileSync(verPath, 'utf8')) as {
+      if (existsSync(specPath)) {
+        const parsed = JSON.parse(readFileSync(specPath, 'utf8')) as {
+          verificationProfiles?: VerificationProfileEntry[];
+        };
+        profiles = parsed.verificationProfiles ?? profiles;
+      } else if (existsSync(legacyVerPath)) {
+        const parsed = JSON.parse(readFileSync(legacyVerPath, 'utf8')) as {
           profiles?: VerificationProfileEntry[];
         };
         profiles = parsed.profiles ?? profiles;

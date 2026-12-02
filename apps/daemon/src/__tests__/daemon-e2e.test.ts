@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -233,11 +234,11 @@ public class OrderController {
       });
       expect(compileRes.statusCode).toBe(200);
 
-      const playbookMd = await readFile(
-        join(repoRoot, '.repo-brain', 'shared', 'PLAYBOOK.md'),
+      const flowsMd = await readFile(
+        join(repoRoot, '.repo-brain', 'shared', 'BUSINESS_FLOWS.md'),
         'utf8',
       );
-      expect(playbookMd).toContain('Order Creation Flow (Verified)');
+      expect(flowsMd).toContain('Order Creation Flow (Verified)');
 
       // Integration status & hooks installation & Context Pack preview endpoints
       const hooksRes = await app.inject({
@@ -261,14 +262,43 @@ public class OrderController {
         postMerge: true,
         postCheckout: true,
       });
-      expect(statusRes.json().compiledFilesCount).toBe(5);
+      expect(statusRes.json().compiledFilesCount).toBe(3);
 
       const packRes = await app.inject({
         method: 'GET',
         url: `/projects/${projectId}/context-pack`,
       });
       expect(packRes.statusCode).toBe(200);
-      expect(packRes.json().files).toHaveLength(5);
+      expect(packRes.json().files).toHaveLength(3);
+
+      // Verify CORS preflight allows DELETE and PATCH methods for Desktop browser/Electron requests
+      const corsPreflight = await app.inject({
+        method: 'OPTIONS',
+        url: `/projects/${projectId}`,
+        headers: {
+          origin: 'http://localhost:5173',
+          'access-control-request-method': 'DELETE',
+        },
+      });
+      expect(corsPreflight.statusCode).toBe(204);
+      expect(corsPreflight.headers['access-control-allow-methods']).toContain('DELETE');
+
+      // Verify project deletion removes registry entry and optional .repo-brain/ directory on disk
+      const deleteTargetRoot = await mkdtemp(join(tmpdir(), 'repo-brain-del-'));
+      tempDirs.push(deleteTargetRoot);
+      const tempProject = registry.getOrCreateProject(deleteTargetRoot);
+      const delRes = await app.inject({
+        method: 'DELETE',
+        url: `/projects/${tempProject.id}?deleteArtifacts=true`,
+      });
+      expect(delRes.statusCode).toBe(200);
+      expect(delRes.json()).toEqual({
+        removed: true,
+        id: tempProject.id,
+        deletedArtifacts: true,
+      });
+      expect(registry.getProjectById(tempProject.id)).toBeUndefined();
+      expect(existsSync(join(deleteTargetRoot, '.repo-brain'))).toBe(false);
     } finally {
       await app.close();
     }
