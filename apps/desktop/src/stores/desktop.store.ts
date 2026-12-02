@@ -56,6 +56,7 @@ interface DesktopState {
   openScanModal: () => void;
   closeScanModal: () => void;
   recordScanMetric: (record: ScanPerformanceRecord) => void;
+  removeScanMetric: (projectId: string) => void;
   applyWsEvent: (event: DaemonWsEvent) => void;
 }
 
@@ -86,6 +87,14 @@ export const useDesktopStore = create<DesktopState>((set) => ({
   recordScanMetric: (record) =>
     set((state) => {
       const next = { ...state.scanMetricsByProject, [record.projectId]: record };
+      persistScanMetrics(next);
+      return { scanMetricsByProject: next };
+    }),
+  removeScanMetric: (projectId) =>
+    set((state) => {
+      if (!(projectId in state.scanMetricsByProject)) return state;
+      const next = { ...state.scanMetricsByProject };
+      delete next[projectId];
       persistScanMetrics(next);
       return { scanMetricsByProject: next };
     }),

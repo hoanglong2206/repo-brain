@@ -7,7 +7,6 @@ import {
   TechnologyProfileCard,
 } from '@/component/shared';
 import { Badge, Button, Card, CardContent } from '@/component/ui';
-import { ArchitectureSummaryCard } from './components/ArchitectureSummaryCard';
 import { ConventionsCard } from './components/ConventionsCard';
 import { DatabaseOverviewCard } from './components/DatabaseOverviewCard';
 import { useProjectOverview } from './hooks/use-project-overview';
@@ -16,8 +15,6 @@ export function ProjectOverview() {
   const {
     activeProject,
     overview,
-    overviewIsLoading,
-    overviewError,
     directoryMap,
     directoryMapIsLoading,
     directoryMapError,
@@ -32,7 +29,7 @@ export function ProjectOverview() {
       <PageHeader
         title="Project"
         highlight="Overview"
-        description="Inspect project type (FE/BE/Fullstack), technology stack, architecture layers, database diagram, and code/Git conventions."
+        description="Inspect project type (FE/BE/Fullstack), technology stack, normalized directory architecture, database diagram, and code/Git conventions."
         actions={
           activeProject ? (
             <Button variant="outline" disabled={isRefreshing} onClick={() => void refresh()}>
@@ -88,12 +85,8 @@ export function ProjectOverview() {
             directoryMap={directoryMap}
             isLoading={directoryMapIsLoading}
             error={directoryMapError}
-          />
-
-          <ArchitectureSummaryCard
-            summary={overview?.architectureSummary ?? null}
-            isLoading={overviewIsLoading}
-            error={overviewError}
+            isRefreshing={isRefreshing}
+            onRefresh={() => void refresh()}
           />
         </>
       )}

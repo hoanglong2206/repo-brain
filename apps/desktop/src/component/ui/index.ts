@@ -3,6 +3,7 @@ export * from './button';
 export * from './card';
 export * from './dialog';
 export * from './input';
+export * from './popover';
 export * from './progress';
 export * from './select';
 export * from './tabs';

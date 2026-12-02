@@ -15,10 +15,13 @@ export interface FlowCanvasProps {
 }
 
 export function FlowCanvas({ graph, viewMode, onNodeClick }: FlowCanvasProps) {
+  const flowKey = graph.nodes.map((n) => `${n.id}:${String(n.data?.['label'] ?? '')}`).join('|');
+
   return (
-    <Card className="relative h-[500px] overflow-hidden p-0">
+    <Card className="relative h-[540px] overflow-hidden p-0">
       {graph.nodes.length > 0 ? (
         <ReactFlow
+          key={flowKey}
           nodes={graph.nodes}
           edges={graph.edges}
           nodeTypes={FLOW_NODE_TYPES}

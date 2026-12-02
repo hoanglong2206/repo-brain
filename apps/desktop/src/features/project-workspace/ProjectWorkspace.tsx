@@ -3,7 +3,6 @@ import {
   FolderGit2,
   GitBranch,
   LayoutList,
-  Lock,
   Network,
   PackageCheck,
   RefreshCw,
@@ -86,15 +85,6 @@ export function ProjectWorkspace() {
             <RefreshCw className={`h-4 w-4 ${syncMutation.isPending ? 'animate-spin' : ''}`} />
             {syncMutation.isPending ? 'Syncing...' : 'Incremental Sync'}
           </Button>
-
-          <Button
-            disabled={compileMutation.isPending}
-            className="bg-emerald-600 text-white hover:bg-emerald-500"
-            onClick={() => compileMutation.mutate()}
-          >
-            <Lock className="h-4 w-4" />
-            {compileMutation.isPending ? 'Compiling...' : 'Compile & Lock Context Pack'}
-          </Button>
         </div>
       </div>
 
@@ -124,6 +114,11 @@ export function ProjectWorkspace() {
 
         <TabsContent value="context" className="space-y-6">
           <ProjectMetricsGrid project={activeProject} />
+          <ContextPackPreviewCard
+            contextPack={contextPack}
+            isCompiling={compileMutation.isPending}
+            onCompile={() => compileMutation.mutate()}
+          />
           <IntegrationPanelCard
             projectRoot={activeProject.rootPath}
             status={integrationStatus}
@@ -131,7 +126,6 @@ export function ProjectWorkspace() {
             hooksError={installHooksMutation.isError ? installHooksMutation.error.message : null}
             onInstallHooks={() => installHooksMutation.mutate()}
           />
-          <ContextPackPreviewCard contextPack={contextPack} />
         </TabsContent>
       </Tabs>
     </div>

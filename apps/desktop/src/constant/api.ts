@@ -4,6 +4,7 @@ export const WS_EVENTS_PATH = '/ws/events';
 export const API_ENDPOINTS = {
   HEALTH: '/health',
   PROJECTS: '/projects',
+  projectById: (projectId: string) => `/projects/${projectId}`,
   PROJECT_VALIDATE_PATH: '/projects/validate-path',
   PROJECT_SCAN: '/projects/scan',
   PROJECT_SYNC: '/projects/sync',

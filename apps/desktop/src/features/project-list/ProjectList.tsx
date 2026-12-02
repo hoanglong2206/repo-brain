@@ -1,26 +1,52 @@
 import { useMemo, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   ArrowRight,
   FolderGit2,
   GitBranch,
+  Loader2,
   RefreshCw,
   Search,
+  Trash2,
 } from 'lucide-react';
-import type { SyncResultDto } from '@repo-brain/contracts';
+import type { ProjectSummaryDto, SyncResultDto } from '@repo-brain/contracts';
 import { PageHeader } from '@/component/shared';
-import { Badge, Button, Card, CardContent, Input } from '@/component/ui';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+} from '@/component/ui';
 import { API_ENDPOINTS } from '@/constant';
 import { useProjects } from '@/hooks';
 import { daemonAxios } from '@/lib/axios';
 import { appQueryClient, queryKeys } from '@/lib/react-query';
 import { toast, useDesktopStore } from '@/stores';
 
+interface DeleteProjectResult {
+  removed: boolean;
+  id: string;
+  deletedArtifacts: boolean;
+}
+
 export function ProjectList() {
   const { projects } = useProjects();
   const daemonUrl = useDesktopStore((state) => state.daemonUrl);
+  const activeProjectId = useDesktopStore((state) => state.activeProjectId);
+  const setActiveProjectId = useDesktopStore((state) => state.setActiveProjectId);
+  const removeScanMetric = useDesktopStore((state) => state.removeScanMetric);
   const openProjectWorkspace = useDesktopStore((state) => state.openProjectWorkspace);
   const [filterText, setFilterText] = useState('');
+  const [projectToDelete, setProjectToDelete] = useState<ProjectSummaryDto | null>(null);
+  const [deleteArtifacts, setDeleteArtifacts] = useState(true);
 
   const syncMutation = useMutation({
     mutationFn: async (projectRoot: string): Promise<SyncResultDto> => {
@@ -39,6 +65,44 @@ export function ProjectList() {
     },
     onError: (err) => {
       toast.error('Incremental sync failed', err instanceof Error ? err.message : 'Unknown error');
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async (params: {
+      projectId: string;
+      cleanupDisk: boolean;
+    }): Promise<DeleteProjectResult> => {
+      const { data } = await daemonAxios.delete<DeleteProjectResult>(
+        API_ENDPOINTS.projectById(params.projectId),
+        {
+          params: {
+            deleteArtifacts: params.cleanupDisk ? 'true' : 'false',
+          },
+        },
+      );
+      return data;
+    },
+    onSuccess: (res) => {
+      if (activeProjectId === res.id) {
+        setActiveProjectId(null);
+      }
+      removeScanMetric(res.id);
+      void appQueryClient.removeQueries({ queryKey: queryKeys.projectOverview(daemonUrl, res.id) });
+      void appQueryClient.removeQueries({ queryKey: queryKeys.flows(daemonUrl, res.id) });
+      void appQueryClient.removeQueries({ queryKey: queryKeys.contextPack(daemonUrl, res.id) });
+      void appQueryClient.invalidateQueries({ queryKey: queryKeys.projects(daemonUrl) });
+      const deletedName = projectToDelete?.name ?? 'Repository';
+      setProjectToDelete(null);
+      toast.success(
+        `Removed ${deletedName}`,
+        res.deletedArtifacts
+          ? 'Removed from workspace and cleaned up .repo-brain/ files.'
+          : 'Unregistered from repo-brain workspace.',
+      );
+    },
+    onError: (err) => {
+      toast.error('Delete failed', err instanceof Error ? err.message : 'Unknown error');
     },
   });
 
@@ -99,11 +163,6 @@ export function ProjectList() {
                         Context Compiled
                       </Badge>
                     ) : null}
-                    {proj.pendingConflictsCount > 0 ? (
-                      <Badge variant="outline" className="border-amber-700 text-amber-300">
-                        {proj.pendingConflictsCount} conflicts
-                      </Badge>
-                    ) : null}
                   </div>
                   <div className="truncate font-mono text-xs text-muted-foreground">
                     {proj.rootPath}
@@ -137,12 +196,108 @@ export function ProjectList() {
                     Open Workspace
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="text-muted-foreground hover:bg-rose-950/40 hover:text-rose-400"
+                    title={`Delete ${proj.name}`}
+                    onClick={() => {
+                      setDeleteArtifacts(true);
+                      setProjectToDelete(proj);
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
                 </div>
               </CardContent>
             </Card>
           ))}
         </div>
       )}
+
+      <Dialog
+        open={Boolean(projectToDelete)}
+        onOpenChange={(open) => {
+          if (!open && !deleteMutation.isPending) {
+            setProjectToDelete(null);
+          }
+        }}
+      >
+        <DialogContent className="max-w-md" showCloseButton={!deleteMutation.isPending}>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-rose-400">
+              <AlertTriangle className="h-5 w-5" />
+              Delete Repository Index?
+            </DialogTitle>
+            <DialogDescription>
+              This removes <strong>{projectToDelete?.name}</strong> from your repo-brain workspace.
+              Your source code files will never be modified.
+            </DialogDescription>
+          </DialogHeader>
+
+          {projectToDelete ? (
+            <div className="space-y-3 py-1 text-xs">
+              <div className="rounded-md border border-border bg-background/60 px-3 py-2 font-mono text-muted-foreground break-all">
+                {projectToDelete.rootPath}
+              </div>
+
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-md border border-border/80 bg-background/40 p-3">
+                <input
+                  type="checkbox"
+                  checked={deleteArtifacts}
+                  disabled={deleteMutation.isPending}
+                  onChange={(e) => setDeleteArtifacts(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-rose-500"
+                />
+                <div className="space-y-0.5">
+                  <div className="font-medium text-foreground">
+                    Also delete <code>.repo-brain/</code> folder on disk
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Removes local SQLite index cache and compiled Context Pack files from this
+                    repository directory.
+                  </div>
+                </div>
+              </label>
+            </div>
+          ) : null}
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={deleteMutation.isPending}
+              onClick={() => setProjectToDelete(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={!projectToDelete || deleteMutation.isPending}
+              onClick={() => {
+                if (!projectToDelete) return;
+                deleteMutation.mutate({
+                  projectId: projectToDelete.id,
+                  cleanupDisk: deleteArtifacts,
+                });
+              }}
+            >
+              {deleteMutation.isPending ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Deleting...
+                </>
+              ) : (
+                <>
+                  <Trash2 className="h-4 w-4" />
+                  Delete Project
+                </>
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

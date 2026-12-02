@@ -1,5 +1,15 @@
 import { useMemo, useState } from 'react';
-import { ArrowRight, Database, KeyRound, Search, Table2 } from 'lucide-react';
+import {
+  ArrowRight,
+  Database,
+  Focus,
+  GitFork,
+  KeyRound,
+  LayoutGrid,
+  Search,
+  Table2,
+} from 'lucide-react';
+import dagre from 'dagre';
 import {
   Background,
   Controls,
@@ -15,6 +25,7 @@ import {
 import type { DbEntityDto } from '@repo-brain/contracts';
 import {
   Badge,
+  Button,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -22,6 +33,8 @@ import {
   DialogTitle,
   Input,
 } from '@/component/ui';
+
+type DiagramScopeMode = 'focused' | 'connected' | 'catalog';
 
 interface DbTableNodeData extends Record<string, unknown> {
   entity: DbEntityDto;
@@ -34,7 +47,7 @@ function DbTableNode({ data }: NodeProps<Node<DbTableNodeData>>) {
 
   return (
     <div
-      className={`min-w-48 max-w-60 rounded-lg border px-3 py-2.5 shadow-md transition ${
+      className={`w-[242px] rounded-lg border px-3 py-2.5 shadow-md transition ${
         selected
           ? 'border-indigo-400 bg-indigo-950/90 text-foreground ring-2 ring-indigo-500/40'
           : 'border-slate-700 bg-slate-900/95 text-slate-200 hover:border-slate-500'
@@ -88,28 +101,69 @@ export function DbDiagramDialog({
 }: DbDiagramDialogProps) {
   const [search, setSearch] = useState('');
   const [selectedTableName, setSelectedTableName] = useState<string | null>(initialTableName);
+  const [scopeMode, setScopeMode] = useState<DiagramScopeMode>('focused');
+  const [selectedPrefix, setSelectedPrefix] = useState<string>('ALL');
 
-  const filteredEntities = useMemo(() => {
+  const prefixGroups = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const entity of entities) {
+      const prefix = extractTablePrefix(entity.tableName);
+      counts.set(prefix, (counts.get(prefix) ?? 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  }, [entities]);
+
+  const filteredSidebarEntities = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return entities;
-    return entities.filter(
-      (entity) =>
+    return entities.filter((entity) => {
+      if (selectedPrefix !== 'ALL' && extractTablePrefix(entity.tableName) !== selectedPrefix) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         entity.tableName.toLowerCase().includes(q) ||
         entity.schemaName.toLowerCase().includes(q) ||
-        entity.columns.some((col) => col.name.toLowerCase().includes(q)),
-    );
-  }, [entities, search]);
+        entity.columns.some((col) => col.name.toLowerCase().includes(q))
+      );
+    });
+  }, [entities, search, selectedPrefix]);
 
   const activeEntity =
     entities.find((e) => e.tableName === selectedTableName) ??
-    filteredEntities[0] ??
+    filteredSidebarEntities[0] ??
     entities[0] ??
     null;
 
-  const { nodes, edges } = useMemo(
-    () => buildDbDiagramGraph(filteredEntities, activeEntity?.tableName ?? null),
-    [filteredEntities, activeEntity?.tableName],
+  const focusedEntities = useMemo(
+    () =>
+      activeEntity
+        ? collectConnectedNeighborhood(entities, activeEntity.tableName, 16)
+        : [],
+    [entities, activeEntity],
   );
+
+  const connectedEntities = useMemo(
+    () => collectConnectedEntities(entities, selectedPrefix === 'ALL' ? null : selectedPrefix, 32),
+    [entities, selectedPrefix],
+  );
+
+  const diagramEntities = scopeMode === 'focused' ? focusedEntities : connectedEntities;
+
+  const { nodes, edges } = useMemo(
+    () => buildDagreDbDiagramGraph(diagramEntities, activeEntity?.tableName ?? null),
+    [diagramEntities, activeEntity?.tableName],
+  );
+
+  const groupedCatalog = useMemo(() => {
+    const map = new Map<string, DbEntityDto[]>();
+    for (const entity of filteredSidebarEntities) {
+      const prefix = extractTablePrefix(entity.tableName);
+      const list = map.get(prefix) ?? [];
+      list.push(entity);
+      map.set(prefix, list);
+    }
+    return [...map.entries()].sort((a, b) => b[1].length - a[1].length);
+  }, [filteredSidebarEntities]);
 
   const incomingRelations = useMemo(() => {
     if (!activeEntity) return [];
@@ -127,25 +181,86 @@ export function DbDiagramDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[84vh] max-w-6xl flex-col gap-4 sm:max-w-6xl">
+      <DialogContent className="flex h-[86vh] max-w-6xl flex-col gap-3 sm:max-w-6xl">
         <DialogHeader>
           <DialogTitle className="flex flex-wrap items-center gap-2">
             <Database className="h-5 w-5 text-fuchsia-400" />
             Database Schema Diagram
             <Badge variant="secondary">{entities.length} tables</Badge>
-            {dbEngines.map((engine) => (
+            {dbEngines.slice(0, 4).map((engine) => (
               <Badge key={engine} variant="outline" className="text-xs">
                 {engine}
               </Badge>
             ))}
           </DialogTitle>
           <DialogDescription>
-            Click any table node on the diagram or sidebar to inspect its columns, primary keys,
-            and foreign-key relationships.
+            Inspect table columns and foreign-key relationships without overlapping graph clutter.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[220px_minmax(0,1fr)_320px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-background/40 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              size="sm"
+              variant={scopeMode === 'focused' ? 'default' : 'outline'}
+              className="h-7 px-2.5 text-xs"
+              onClick={() => setScopeMode('focused')}
+            >
+              <Focus className="h-3.5 w-3.5" />
+              Focused Relations ({focusedEntities.length})
+            </Button>
+            <Button
+              size="sm"
+              variant={scopeMode === 'connected' ? 'default' : 'outline'}
+              className="h-7 px-2.5 text-xs"
+              onClick={() => setScopeMode('connected')}
+            >
+              <GitFork className="h-3.5 w-3.5" />
+              Connected ER ({connectedEntities.length})
+            </Button>
+            <Button
+              size="sm"
+              variant={scopeMode === 'catalog' ? 'default' : 'outline'}
+              className="h-7 px-2.5 text-xs"
+              onClick={() => setScopeMode('catalog')}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              Grouped Catalog ({filteredSidebarEntities.length})
+            </Button>
+          </div>
+
+          {prefixGroups.length > 1 ? (
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setSelectedPrefix('ALL')}
+                className={`rounded-full border px-2 py-0.5 text-[10px] transition ${
+                  selectedPrefix === 'ALL'
+                    ? 'border-fuchsia-500 bg-fuchsia-950/60 text-fuchsia-200'
+                    : 'border-border text-muted-foreground hover:border-slate-500'
+                }`}
+              >
+                All ({entities.length})
+              </button>
+              {prefixGroups.slice(0, 6).map(([prefix, count]) => (
+                <button
+                  key={prefix}
+                  type="button"
+                  onClick={() => setSelectedPrefix(prefix)}
+                  className={`rounded-full border px-2 py-0.5 font-mono text-[10px] transition ${
+                    selectedPrefix === prefix
+                      ? 'border-fuchsia-500 bg-fuchsia-950/60 text-fuchsia-200'
+                      : 'border-border text-muted-foreground hover:border-slate-500'
+                  }`}
+                >
+                  {prefix}_* ({count})
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[230px_minmax(0,1fr)_320px]">
           <aside className="flex min-h-0 flex-col gap-2 rounded-lg border border-border bg-background/50 p-2.5">
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
@@ -157,7 +272,7 @@ export function DbDiagramDialog({
               />
             </div>
             <div className="min-h-0 flex-1 space-y-1 overflow-auto pr-1">
-              {filteredEntities.map((entity) => {
+              {filteredSidebarEntities.map((entity) => {
                 const isSelected = activeEntity?.tableName === entity.tableName;
                 return (
                   <button
@@ -181,8 +296,60 @@ export function DbDiagramDialog({
           </aside>
 
           <div className="min-h-[320px] overflow-hidden rounded-lg border border-border bg-slate-950/60">
-            {nodes.length > 0 ? (
+            {scopeMode === 'catalog' ? (
+              <div className="h-full space-y-5 overflow-auto p-4">
+                {groupedCatalog.map(([prefix, group]) => (
+                  <section key={prefix} className="space-y-2">
+                    <div className="flex items-center justify-between border-b border-border/60 pb-1">
+                      <h4 className="font-mono text-xs font-semibold text-fuchsia-300">
+                        {prefix}_* ({group.length} tables)
+                      </h4>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {group.map((entity) => {
+                        const isSelected = activeEntity?.tableName === entity.tableName;
+                        const pkCols = entity.columns.filter((c) => c.isPrimaryKey);
+                        return (
+                          <button
+                            key={`${entity.schemaName}:${entity.tableName}`}
+                            type="button"
+                            onClick={() => setSelectedTableName(entity.tableName)}
+                            onDoubleClick={() => {
+                              setSelectedTableName(entity.tableName);
+                              setScopeMode('focused');
+                            }}
+                            className={`flex flex-col gap-1 rounded-lg border p-2.5 text-left transition ${
+                              isSelected
+                                ? 'border-indigo-400 bg-indigo-950/50'
+                                : 'border-border/80 bg-slate-900/70 hover:border-slate-500'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-mono text-xs font-semibold text-foreground">
+                                {entity.tableName}
+                              </span>
+                              <Badge variant="outline" className="h-4 shrink-0 px-1 text-[9px]">
+                                {entity.columns.length} cols · {entity.relations.length} rels
+                              </Badge>
+                            </div>
+                            {pkCols.length > 0 ? (
+                              <div className="flex items-center gap-1 font-mono text-[10px] text-amber-300">
+                                <KeyRound className="h-2.5 w-2.5 shrink-0" />
+                                <span className="truncate">
+                                  PK: {pkCols.map((c) => c.name).join(', ')}
+                                </span>
+                              </div>
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            ) : nodes.length > 0 ? (
               <ReactFlow
+                key={`${scopeMode}-${activeEntity?.tableName ?? ''}-${selectedPrefix}-${nodes.length}`}
                 nodes={nodes}
                 edges={edges}
                 nodeTypes={DB_NODE_TYPES}
@@ -200,8 +367,21 @@ export function DbDiagramDialog({
                 <MiniMap nodeColor="#c026d3" maskColor="rgba(2,6,23,0.78)" />
               </ReactFlow>
             ) : (
-              <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                No tables match your filter.
+              <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-sm text-muted-foreground">
+                <p>
+                  {scopeMode === 'connected'
+                    ? 'No foreign-key relationships were found for the active filter.'
+                    : 'No tables match your filter.'}
+                </p>
+                {scopeMode === 'connected' ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setScopeMode('catalog')}
+                  >
+                    Switch to Grouped Catalog
+                  </Button>
+                ) : null}
               </div>
             )}
           </div>
@@ -220,6 +400,17 @@ export function DbDiagramDialog({
                     <p className="break-all font-mono text-[10px] text-muted-foreground">
                       {activeEntity.mappedSymbolId}
                     </p>
+                  ) : null}
+                  {scopeMode === 'catalog' ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="mt-1 h-7 w-full text-xs"
+                      onClick={() => setScopeMode('focused')}
+                    >
+                      <Focus className="h-3 w-3" />
+                      View Relations Diagram
+                    </Button>
                   ) : null}
                 </div>
 
@@ -263,7 +454,9 @@ export function DbDiagramDialog({
 
                 {activeEntity.relations.length > 0 || incomingRelations.length > 0 ? (
                   <div className="space-y-2 border-t border-border pt-2.5">
-                    <h4 className="text-xs font-medium text-muted-foreground">Relationships</h4>
+                    <h4 className="text-xs font-medium text-muted-foreground">
+                      Relationships ({activeEntity.relations.length + incomingRelations.length})
+                    </h4>
                     <div className="space-y-1 text-xs">
                       {activeEntity.relations.map((rel, idx) => (
                         <button
@@ -311,55 +504,127 @@ export function DbDiagramDialog({
   );
 }
 
-function buildDbDiagramGraph(
+function extractTablePrefix(tableName: string): string {
+  const upper = tableName.toUpperCase();
+  const idx = upper.indexOf('_');
+  if (idx > 0 && idx <= 8) return upper.slice(0, idx);
+  return 'CORE';
+}
+
+function collectConnectedNeighborhood(
+  entities: DbEntityDto[],
+  centerTableName: string,
+  limit: number,
+): DbEntityDto[] {
+  const byLower = new Map(entities.map((e) => [e.tableName.toLowerCase(), e]));
+  const centerLower = centerTableName.toLowerCase();
+  const center = byLower.get(centerLower);
+  if (!center) return entities.slice(0, limit);
+
+  const selected = new Map<string, DbEntityDto>([[centerLower, center]]);
+
+  for (const rel of center.relations) {
+    const target = byLower.get(rel.targetTable.toLowerCase());
+    if (target && selected.size < limit) {
+      selected.set(target.tableName.toLowerCase(), target);
+    }
+  }
+
+  for (const candidate of entities) {
+    if (selected.size >= limit) break;
+    if (candidate.relations.some((rel) => rel.targetTable.toLowerCase() === centerLower)) {
+      selected.set(candidate.tableName.toLowerCase(), candidate);
+    }
+  }
+
+  return [...selected.values()];
+}
+
+function collectConnectedEntities(
+  entities: DbEntityDto[],
+  prefixFilter: string | null,
+  limit: number,
+): DbEntityDto[] {
+  const byLower = new Map(entities.map((e) => [e.tableName.toLowerCase(), e]));
+  const connected = new Map<string, DbEntityDto>();
+
+  for (const entity of entities) {
+    if (prefixFilter && extractTablePrefix(entity.tableName) !== prefixFilter) continue;
+    for (const rel of entity.relations) {
+      const target = byLower.get(rel.targetTable.toLowerCase());
+      if (target && target.tableName.toLowerCase() !== entity.tableName.toLowerCase()) {
+        connected.set(entity.tableName.toLowerCase(), entity);
+        connected.set(target.tableName.toLowerCase(), target);
+      }
+    }
+  }
+
+  return [...connected.values()].slice(0, limit);
+}
+
+function buildDagreDbDiagramGraph(
   entities: DbEntityDto[],
   selectedTableName: string | null,
 ): { nodes: Node<DbTableNodeData>[]; edges: Edge[] } {
-  const columnsPerRow = Math.max(2, Math.ceil(Math.sqrt(entities.length || 1)));
-  const xSpacing = 290;
-  const ySpacing = 145;
+  if (entities.length === 0) return { nodes: [], edges: [] };
 
   const tableSet = new Set(entities.map((e) => e.tableName.toLowerCase()));
   const tableNameByLower = new Map(entities.map((e) => [e.tableName.toLowerCase(), e.tableName]));
 
-  const nodes: Node<DbTableNodeData>[] = entities.map((entity, index) => {
-    const col = index % columnsPerRow;
-    const row = Math.floor(index / columnsPerRow);
+  const edges: Edge[] = [];
+  const showLabels = entities.length <= 20;
+
+  for (const entity of entities) {
+    entity.relations.forEach((rel, idx) => {
+      const targetLower = rel.targetTable.toLowerCase();
+      if (!tableSet.has(targetLower) || targetLower === entity.tableName.toLowerCase()) return;
+      const targetId = tableNameByLower.get(targetLower) ?? rel.targetTable;
+      const isHighlighted =
+        entity.tableName === selectedTableName || targetId === selectedTableName;
+      edges.push({
+        id: `${entity.tableName}->${targetId}:${rel.field}:${idx}`,
+        source: entity.tableName,
+        target: targetId,
+        label: showLabels ? rel.field : undefined,
+        animated: isHighlighted,
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: isHighlighted ? '#c084fc' : '#64748b',
+        },
+        style: {
+          stroke: isHighlighted ? '#c084fc' : '#475569',
+          strokeWidth: isHighlighted ? 2 : 1.25,
+          opacity: isHighlighted || !selectedTableName ? 0.95 : 0.5,
+        },
+        labelStyle: { fill: '#e2e8f0', fontSize: 10 },
+      });
+    });
+  }
+
+  const g = new dagre.graphlib.Graph();
+  g.setDefaultEdgeLabel(() => ({}));
+  g.setGraph({ rankdir: 'LR', nodesep: 42, ranksep: 120 });
+
+  for (const entity of entities) {
+    g.setNode(entity.tableName, { width: 242, height: 88 });
+  }
+  for (const edge of edges) {
+    g.setEdge(edge.source, edge.target);
+  }
+  dagre.layout(g);
+
+  const nodes: Node<DbTableNodeData>[] = entities.map((entity) => {
+    const pos = g.node(entity.tableName) ?? { x: 0, y: 0 };
     return {
       id: entity.tableName,
       type: 'dbTable',
-      position: { x: col * xSpacing, y: row * ySpacing },
+      position: { x: pos.x - 121, y: pos.y - 44 },
       data: {
         entity,
         selected: entity.tableName === selectedTableName,
       },
     };
   });
-
-  const edges: Edge[] = [];
-  for (const entity of entities) {
-    entity.relations.forEach((rel, idx) => {
-      const targetLower = rel.targetTable.toLowerCase();
-      if (!tableSet.has(targetLower) || targetLower === entity.tableName.toLowerCase()) return;
-      const targetId = tableNameByLower.get(targetLower) ?? rel.targetTable;
-      edges.push({
-        id: `${entity.tableName}->${targetId}:${rel.field}:${idx}`,
-        source: entity.tableName,
-        target: targetId,
-        label: rel.field,
-        animated: entity.tableName === selectedTableName || targetId === selectedTableName,
-        markerEnd: { type: MarkerType.ArrowClosed, color: '#a855f7' },
-        style: {
-          stroke:
-            entity.tableName === selectedTableName || targetId === selectedTableName
-              ? '#c084fc'
-              : '#475569',
-          strokeWidth: 1.5,
-        },
-        labelStyle: { fill: '#cbd5e1', fontSize: 10 },
-      });
-    });
-  }
 
   return { nodes, edges };
 }

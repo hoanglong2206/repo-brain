@@ -1,25 +1,34 @@
 import { useMemo, useState } from 'react';
-import { ArrowRight, ChevronDown, ChevronRight, Folder, GitCommitHorizontal, Layers } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Folder,
+  Layers,
+  RefreshCw,
+  Sparkles,
+} from 'lucide-react';
 import type {
   ArchitectureLayer,
-  DirectoryDependencyFlowDto,
   DirectoryMapDto,
   DirectoryMapNodeDto,
 } from '@repo-brain/contracts';
 import {
   Badge,
+  Button,
   Card,
   CardContent,
   CardHeader,
   CardTitle,
   Input,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
 } from '@/component/ui';
 
 interface DirectoryTreeNode extends DirectoryMapNodeDto {
+  displayName: string;
   children: DirectoryTreeNode[];
 }
 
@@ -38,22 +47,26 @@ export interface DirectoryMapCardProps {
   directoryMap: DirectoryMapDto | null;
   isLoading: boolean;
   error: string | null;
+  isRefreshing?: boolean;
+  onRefresh?: () => void;
 }
 
-export function DirectoryMapCard({ directoryMap, isLoading, error }: DirectoryMapCardProps) {
+export function DirectoryMapCard({
+  directoryMap,
+  isLoading,
+  error,
+  isRefreshing = false,
+  onRefresh,
+}: DirectoryMapCardProps) {
   const [query, setQuery] = useState('');
   const [layerFilter, setLayerFilter] = useState<ArchitectureLayer | 'all'>('all');
-  const [selectedPath, setSelectedPath] = useState('.');
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set(['.']));
 
   const directories = useMemo(
     () => directoryMap?.directories ?? [],
     [directoryMap?.directories],
   );
-  const dependencies = useMemo(
-    () => directoryMap?.dependencies ?? [],
-    [directoryMap?.dependencies],
-  );
+  const normalizedPatterns = directoryMap?.normalizedPatterns ?? [];
 
   const layerCounts = useMemo(() => {
     const counts = new Map<ArchitectureLayer, number>();
@@ -64,16 +77,25 @@ export function DirectoryMapCard({ directoryMap, isLoading, error }: DirectoryMa
     return counts;
   }, [directories]);
 
-  const tree = useMemo(() => buildDirectoryTree(directories), [directories]);
+  const tree = useMemo(() => buildCompactDirectoryTree(directories), [directories]);
   const filteredTree = useMemo(
     () => filterDirectoryTree(tree, query.trim().toLowerCase(), layerFilter),
     [tree, query, layerFilter],
   );
 
-  const selectedNode =
-    directories.find((directory) => directory.path === selectedPath) ??
-    directories.find((directory) => directory.path === '.') ??
-    null;
+  const allExpandablePaths = useMemo(() => {
+    const list: string[] = [];
+    const walk = (nodes: DirectoryTreeNode[]): void => {
+      for (const n of nodes) {
+        if (n.children.length > 0) {
+          list.push(n.path);
+          walk(n.children);
+        }
+      }
+    };
+    walk(tree);
+    return list;
+  }, [tree]);
 
   const toggleExpanded = (path: string): void => {
     setExpandedPaths((current) => {
@@ -84,19 +106,70 @@ export function DirectoryMapCard({ directoryMap, isLoading, error }: DirectoryMa
     });
   };
 
+  const handleCollapseAll = (): void => {
+    setExpandedPaths(new Set());
+  };
+
+  const handleExpandAll = (): void => {
+    setExpandedPaths(new Set(allExpandablePaths));
+  };
+
   return (
-    <Card className="py-5 gap-3">
-      <CardHeader className="pb-2">
-        <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-          <Layers className="h-4 w-4 text-emerald-400" />
-          Architecture Directory Structure &amp; Dependency Flow
-        </CardTitle>
-        <p className="text-xs text-muted-foreground">
-          Understand each folder&apos;s functional responsibility, architectural layer, and
-          cross-module dependency direction without file-level clutter.
-        </p>
+    <Card className="gap-4 py-5">
+      <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 pb-1">
+        <div className="space-y-1">
+          <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+            <Layers className="h-4 w-4 text-emerald-400" />
+            Normalized Architecture Directory Structure
+          </CardTitle>
+          <p className="text-xs text-muted-foreground">
+            Click any folder row to open its architectural role &amp; layer details popover.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 px-2.5 text-xs"
+            onClick={handleCollapseAll}
+            title="Collapse all folders"
+          >
+            <ChevronsDownUp className="h-3.5 w-3.5" />
+            Collapse All
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 px-2.5 text-xs"
+            onClick={handleExpandAll}
+            title="Expand all folders"
+          >
+            <ChevronsUpDown className="h-3.5 w-3.5" />
+            Expand All
+          </Button>
+          {onRefresh ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={isRefreshing || isLoading}
+              className="h-7 px-2.5 text-xs"
+              onClick={onRefresh}
+              title="Refresh directory explorer"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
+              />
+              Refresh Explorer
+            </Button>
+          ) : null}
+        </div>
       </CardHeader>
-      <CardContent>
+
+      <CardContent className="space-y-4">
         {isLoading ? (
           <p className="text-sm text-muted-foreground">Analyzing module architecture...</p>
         ) : error ? (
@@ -105,127 +178,92 @@ export function DirectoryMapCard({ directoryMap, isLoading, error }: DirectoryMa
           </p>
         ) : !directoryMap || directoryMap.indexedFilesCount === 0 ? (
           <p className="text-sm text-muted-foreground">
-            Run a full scan to map directories, architecture layers, and dependencies.
+            Run a full scan to map directories and architecture layers.
           </p>
         ) : (
-          <Tabs defaultValue="layers" className="space-y-4">
-            <TabsList className="h-auto flex-wrap gap-1 p-1">
-              <TabsTrigger value="layers" className="text-xs">
-                Folders &amp; Layers ({directoryMap.directoryCount})
-              </TabsTrigger>
-              <TabsTrigger value="flows" className="text-xs">
-                Module Dependency Flows ({dependencies.length})
-              </TabsTrigger>
-            </TabsList>
-
-            <TabsContent value="layers" className="space-y-3">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setLayerFilter('all')}
-                  className={`rounded-full border px-2.5 py-0.5 text-[11px] transition ${
-                    layerFilter === 'all'
-                      ? 'border-indigo-500 bg-indigo-950/60 text-indigo-200'
-                      : 'border-border text-muted-foreground hover:border-slate-500'
-                  }`}
-                >
-                  All Layers ({directories.length})
-                </button>
-                {([...layerCounts.entries()] as Array<[ArchitectureLayer, number]>).map(
-                  ([layer, count]) => (
-                    <button
-                      key={layer}
-                      type="button"
-                      onClick={() => setLayerFilter(layer)}
-                      className={`rounded-full border px-2.5 py-0.5 text-[11px] capitalize transition ${
-                        layerFilter === layer
-                          ? LAYER_STYLES[layer]
-                          : 'border-border text-muted-foreground hover:border-slate-500'
-                      }`}
-                    >
-                      {layer} ({count})
-                    </button>
-                  ),
-                )}
-              </div>
-
-              <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,1.05fr)]">
-                <section aria-label="Directory tree" className="min-w-0 space-y-3">
-                  <Input
-                    aria-label="Search directories"
-                    placeholder="Filter folders by path or role..."
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                  />
-                  <div className="max-h-96 overflow-auto rounded-md border border-border p-2">
-                    <DirectoryTreeList
-                      nodes={filteredTree}
-                      depth={0}
-                      query={query.trim()}
-                      layerFilter={layerFilter}
-                      selectedPath={selectedNode?.path ?? null}
-                      expandedPaths={expandedPaths}
-                      onSelect={setSelectedPath}
-                      onToggle={toggleExpanded}
-                    />
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {directoryMap.directoryCount} folders · {directoryMap.indexedFilesCount} indexed
-                    files · {dependencies.length} cross-folder dependency links
-                  </p>
-                </section>
-
-                {selectedNode ? (
-                  <DirectoryDetails
-                    node={selectedNode}
-                    dependencies={dependencies}
-                    onSelectDir={(path) => {
-                      setSelectedPath(path);
-                      setExpandedPaths((prev) => new Set([...prev, path]));
-                    }}
-                  />
-                ) : (
-                  <p className="text-sm text-muted-foreground">No folder matches this filter.</p>
-                )}
-              </div>
-            </TabsContent>
-
-            <TabsContent value="flows">
-              {dependencies.length === 0 ? (
-                <p className="rounded-md border border-border p-4 text-xs text-muted-foreground">
-                  No cross-folder import or call dependencies were indexed yet. Run Full Scan to
-                  link cross-module edges.
-                </p>
-              ) : (
-                <div className="max-h-[420px] space-y-2 overflow-auto pr-1">
-                  {dependencies.slice(0, 60).map((dep) => (
+          <>
+            {normalizedPatterns.length > 0 ? (
+              <div className="space-y-2 rounded-lg border border-indigo-900/40 bg-indigo-950/15 p-3">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                  <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+                  Normalized Structural Patterns
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {normalizedPatterns.map((pat) => (
                     <div
-                      key={`${dep.sourceDir}->${dep.targetDir}`}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background/50 px-3 py-2 text-xs"
+                      key={pat.pattern}
+                      className="space-y-1 rounded-md border border-border/70 bg-background/50 p-2.5 text-xs"
                     >
-                      <div className="flex min-w-0 flex-wrap items-center gap-2 font-mono">
-                        <span className="truncate font-medium text-indigo-300">{dep.sourceDir}</span>
-                        <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                        <span className="truncate font-medium text-emerald-300">
-                          {dep.targetDir}
-                        </span>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {dep.edgeTypes.map((type) => (
-                          <Badge key={type} variant="outline" className="text-[10px]">
-                            {type}
-                          </Badge>
-                        ))}
-                        <Badge variant="secondary" className="text-[10px]">
-                          {dep.edgeCount} links
+                      <div className="flex items-center justify-between gap-2">
+                        <code className="truncate font-mono text-[11px] font-semibold text-indigo-300">
+                          {pat.pattern}
+                        </code>
+                        <Badge
+                          variant="outline"
+                          className={`shrink-0 text-[10px] ${LAYER_STYLES[pat.layer]}`}
+                        >
+                          {pat.matchedCount}x
                         </Badge>
                       </div>
+                      <p className="text-[11px] text-muted-foreground">{pat.description}</p>
                     </div>
                   ))}
                 </div>
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setLayerFilter('all')}
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] transition ${
+                  layerFilter === 'all'
+                    ? 'border-indigo-500 bg-indigo-950/60 text-indigo-200'
+                    : 'border-border text-muted-foreground hover:border-slate-500'
+                }`}
+              >
+                All Layers ({directories.length})
+              </button>
+              {([...layerCounts.entries()] as Array<[ArchitectureLayer, number]>).map(
+                ([layer, count]) => (
+                  <button
+                    key={layer}
+                    type="button"
+                    onClick={() => setLayerFilter(layer)}
+                    className={`rounded-full border px-2.5 py-0.5 text-[11px] capitalize transition ${
+                      layerFilter === layer
+                        ? LAYER_STYLES[layer]
+                        : 'border-border text-muted-foreground hover:border-slate-500'
+                    }`}
+                  >
+                    {layer} ({count})
+                  </button>
+                ),
               )}
-            </TabsContent>
-          </Tabs>
+            </div>
+
+            <section aria-label="Directory tree" className="space-y-3">
+              <Input
+                aria-label="Search directories"
+                placeholder="Filter folders by name, layer, or purpose..."
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              <div className="max-h-[420px] overflow-auto rounded-md border border-border p-2">
+                <DirectoryTreeList
+                  nodes={filteredTree}
+                  depth={0}
+                  query={query.trim()}
+                  layerFilter={layerFilter}
+                  expandedPaths={expandedPaths}
+                  onToggle={toggleExpanded}
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {directoryMap.directoryCount} folders · {directoryMap.indexedFilesCount} indexed files
+              </p>
+            </section>
+          </>
         )}
       </CardContent>
     </Card>
@@ -237,18 +275,14 @@ function DirectoryTreeList({
   depth,
   query,
   layerFilter,
-  selectedPath,
   expandedPaths,
-  onSelect,
   onToggle,
 }: {
   nodes: DirectoryTreeNode[];
   depth: number;
   query: string;
   layerFilter: ArchitectureLayer | 'all';
-  selectedPath: string | null;
   expandedPaths: Set<string>;
-  onSelect: (path: string) => void;
   onToggle: (path: string) => void;
 }) {
   if (nodes.length === 0) {
@@ -261,7 +295,6 @@ function DirectoryTreeList({
         const hasChildren = node.children.length > 0;
         const isExpanded =
           query.length > 0 || layerFilter !== 'all' || expandedPaths.has(node.path);
-        const isSelected = selectedPath === node.path;
         const layer = node.layer ?? 'unknown';
 
         return (
@@ -284,31 +317,40 @@ function DirectoryTreeList({
               ) : (
                 <span className="w-6 shrink-0" />
               )}
-              <button
-                type="button"
-                className={`flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1 text-left text-xs hover:bg-muted ${
-                  isSelected ? 'bg-muted text-foreground' : 'text-muted-foreground'
-                }`}
-                title={`${node.path} — ${node.purpose}`}
-                onClick={() => onSelect(node.path)}
-              >
-                <Folder className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate font-medium">
-                  {node.path === '.' ? 'Project root' : directoryName(node.path)}
-                </span>
-                {layer !== 'unknown' ? (
-                  <Badge
-                    variant="outline"
-                    className={`ml-auto h-4 shrink-0 px-1.5 text-[10px] capitalize ${LAYER_STYLES[layer]}`}
+
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    className="flex min-w-0 flex-1 items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-muted-foreground transition hover:bg-muted/80 hover:text-foreground"
+                    title={node.path}
                   >
-                    {layer}
-                  </Badge>
-                ) : (
-                  <Badge variant="outline" className="ml-auto h-4 shrink-0 px-1.5 text-[10px]">
-                    {node.totalFileCount}
-                  </Badge>
-                )}
-              </button>
+                    <Folder className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                    <span className="shrink-0 font-mono font-medium text-foreground">
+                      {node.displayName}
+                    </span>
+                    <span className="hidden truncate text-[11px] text-muted-foreground sm:inline">
+                      — {node.purpose}
+                    </span>
+                    <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                      {layer !== 'unknown' ? (
+                        <Badge
+                          variant="outline"
+                          className={`h-4 px-1.5 text-[10px] capitalize ${LAYER_STYLES[layer]}`}
+                        >
+                          {layer}
+                        </Badge>
+                      ) : null}
+                      <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+                        {node.totalFileCount}
+                      </Badge>
+                    </div>
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent side="bottom" align="start" className="space-y-3">
+                  <DirectoryPopoverBody node={node} />
+                </PopoverContent>
+              </Popover>
             </div>
             {hasChildren && isExpanded ? (
               <DirectoryTreeList
@@ -316,9 +358,7 @@ function DirectoryTreeList({
                 depth={depth + 1}
                 query={query}
                 layerFilter={layerFilter}
-                selectedPath={selectedPath}
                 expandedPaths={expandedPaths}
-                onSelect={onSelect}
                 onToggle={onToggle}
               />
             ) : null}
@@ -329,24 +369,14 @@ function DirectoryTreeList({
   );
 }
 
-function DirectoryDetails({
-  node,
-  dependencies,
-  onSelectDir,
-}: {
-  node: DirectoryMapNodeDto;
-  dependencies: DirectoryDependencyFlowDto[];
-  onSelectDir: (path: string) => void;
-}) {
+function DirectoryPopoverBody({ node }: { node: DirectoryMapNodeDto }) {
   const layer = node.layer ?? 'unknown';
-  const outgoing = dependencies.filter((d) => d.sourceDir === node.path).slice(0, 6);
-  const incoming = dependencies.filter((d) => d.targetDir === node.path).slice(0, 6);
 
   return (
-    <section className="min-w-0 space-y-4 rounded-md border border-border bg-background/35 p-4">
+    <div className="space-y-3">
       <div className="space-y-1.5">
-        <p className="break-all font-mono text-xs text-muted-foreground">{node.path}</p>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="break-all font-mono text-[11px] text-muted-foreground">{node.path}</div>
+        <div className="flex flex-wrap items-center gap-1.5">
           <Badge variant="outline" className={LAYER_STYLES[layer]}>
             Layer: {node.layerLabel ?? layer}
           </Badge>
@@ -354,69 +384,16 @@ function DirectoryDetails({
             Role: {node.purposeCategory}
           </Badge>
           <Badge variant="outline">{node.totalFileCount} files</Badge>
+          {node.directFileCount > 0 ? (
+            <Badge variant="outline">{node.directFileCount} direct</Badge>
+          ) : null}
         </div>
-        <p className="pt-1 text-sm leading-relaxed text-foreground">{node.purpose}</p>
+        <p className="pt-0.5 text-xs leading-relaxed text-foreground">{node.purpose}</p>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="space-y-1.5 rounded-md border border-border/70 bg-card/50 p-2.5">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-            <GitCommitHorizontal className="h-3.5 w-3.5 text-indigo-400" />
-            Depends On ({outgoing.length})
-          </div>
-          {outgoing.length > 0 ? (
-            <ul className="space-y-1">
-              {outgoing.map((dep) => (
-                <li key={dep.targetDir}>
-                  <button
-                    type="button"
-                    onClick={() => onSelectDir(dep.targetDir)}
-                    className="flex w-full items-center justify-between gap-2 rounded px-1.5 py-0.5 text-left font-mono text-[11px] text-indigo-300 hover:bg-muted"
-                  >
-                    <span className="truncate">→ {dep.targetDir}</span>
-                    <span className="shrink-0 text-[10px] text-muted-foreground">
-                      {dep.edgeCount}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-[11px] text-muted-foreground">No outgoing module dependencies</p>
-          )}
-        </div>
-
-        <div className="space-y-1.5 rounded-md border border-border/70 bg-card/50 p-2.5">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-            <GitCommitHorizontal className="h-3.5 w-3.5 text-emerald-400" />
-            Used By ({incoming.length})
-          </div>
-          {incoming.length > 0 ? (
-            <ul className="space-y-1">
-              {incoming.map((dep) => (
-                <li key={dep.sourceDir}>
-                  <button
-                    type="button"
-                    onClick={() => onSelectDir(dep.sourceDir)}
-                    className="flex w-full items-center justify-between gap-2 rounded px-1.5 py-0.5 text-left font-mono text-[11px] text-emerald-300 hover:bg-muted"
-                  >
-                    <span className="truncate">← {dep.sourceDir}</span>
-                    <span className="shrink-0 text-[10px] text-muted-foreground">
-                      {dep.edgeCount}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-[11px] text-muted-foreground">Top-level entry or leaf folder</p>
-          )}
-        </div>
-      </div>
-
-      <CountGroup title="Module Roles" counts={node.roleCounts} />
+      <CountGroup title="Module Roles Inside" counts={node.roleCounts} />
       <CountGroup title="Languages" counts={node.languageCounts} />
-    </section>
+    </div>
   );
 }
 
@@ -426,10 +403,10 @@ function CountGroup({ title, counts }: { title: string; counts: Record<string, n
 
   return (
     <div>
-      <h4 className="mb-1 text-xs font-medium text-muted-foreground">{title}</h4>
-      <div className="flex flex-wrap gap-1.5">
+      <h4 className="mb-1 text-[11px] font-medium text-muted-foreground">{title}</h4>
+      <div className="flex flex-wrap gap-1">
         {entries.map(([name, count]) => (
-          <Badge key={name} variant="secondary">
+          <Badge key={name} variant="secondary" className="text-[10px]">
             {name}: {count}
           </Badge>
         ))}
@@ -438,11 +415,15 @@ function CountGroup({ title, counts }: { title: string; counts: Record<string, n
   );
 }
 
-function buildDirectoryTree(directories: DirectoryMapNodeDto[]): DirectoryTreeNode[] {
+function buildCompactDirectoryTree(directories: DirectoryMapNodeDto[]): DirectoryTreeNode[] {
   const nodes = new Map<string, DirectoryTreeNode>(
     directories.map((directory): [string, DirectoryTreeNode] => [
       directory.path,
-      { ...directory, children: [] },
+      {
+        ...directory,
+        displayName: directory.path === '.' ? 'Project root' : directoryName(directory.path),
+        children: [],
+      },
     ]),
   );
 
@@ -452,14 +433,24 @@ function buildDirectoryTree(directories: DirectoryMapNodeDto[]): DirectoryTreeNo
     }
   }
 
-  const sortChildren = (items: DirectoryTreeNode[]): void => {
-    items.sort((a, b) => a.path.localeCompare(b.path));
-    for (const item of items) sortChildren(item.children);
+  const compressNode = (node: DirectoryTreeNode): DirectoryTreeNode => {
+    node.children.sort((a, b) => a.path.localeCompare(b.path));
+    node.children = node.children.map(compressNode);
+
+    const isRootOrWorkspace =
+      node.path === '.' || node.path === 'apps' || node.path === 'packages';
+    if (!isRootOrWorkspace && node.directFileCount === 0 && node.children.length === 1) {
+      const onlyChild = node.children[0]!;
+      return {
+        ...onlyChild,
+        displayName: `${node.displayName}/${onlyChild.displayName}`,
+      };
+    }
+
+    return node;
   };
 
-  const roots = [...nodes.values()].filter((node) => node.parentPath === null);
-  sortChildren(roots);
-  return roots;
+  return [...nodes.values()].filter((node) => node.parentPath === null).map(compressNode);
 }
 
 function filterDirectoryTree(
@@ -474,6 +465,7 @@ function filterDirectoryTree(
     const matchesQuery =
       !query ||
       node.path.toLowerCase().includes(query) ||
+      node.displayName.toLowerCase().includes(query) ||
       node.purpose.toLowerCase().includes(query);
     const matchesLayer = layerFilter === 'all' || (node.layer ?? 'unknown') === layerFilter;
     if (!(matchesQuery && matchesLayer) && children.length === 0) return [];
