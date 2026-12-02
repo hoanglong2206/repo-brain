@@ -57,11 +57,22 @@ export const DirectoryDependencyFlowDtoSchema = z.object({
 });
 export type DirectoryDependencyFlowDto = z.infer<typeof DirectoryDependencyFlowDtoSchema>;
 
+export const NormalizedDirectoryPatternDtoSchema = z.object({
+  pattern: z.string(),
+  layer: ArchitectureLayerSchema,
+  layerLabel: z.string(),
+  description: z.string(),
+  matchedCount: z.number().int().positive(),
+  examples: z.array(z.string()),
+});
+export type NormalizedDirectoryPatternDto = z.infer<typeof NormalizedDirectoryPatternDtoSchema>;
+
 export const DirectoryMapDtoSchema = z.object({
   projectId: z.string(),
   indexedFilesCount: z.number().int().nonnegative(),
   directoryCount: z.number().int().nonnegative(),
   directories: z.array(DirectoryMapNodeDtoSchema),
   dependencies: z.array(DirectoryDependencyFlowDtoSchema).default([]),
+  normalizedPatterns: z.array(NormalizedDirectoryPatternDtoSchema).default([]),
 });
 export type DirectoryMapDto = z.infer<typeof DirectoryMapDtoSchema>;

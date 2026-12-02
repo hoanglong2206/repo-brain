@@ -1,7 +1,9 @@
+import type { DirectoryMap } from '../entities/directory-map.js';
 import type {
   ExemplarItem,
   GitRulesSummary,
   NamingConventionRule,
+  ProjectConventionsSummary,
   VerificationProfileItem,
 } from '../entities/knowledge.js';
 import { domainError, err, ok, type Result } from '../entities/result.js';
@@ -18,6 +20,8 @@ export interface CompileContextPackInput {
   gitRules?: GitRulesSummary;
   exemplars?: ExemplarItem[];
   verificationProfiles?: VerificationProfileItem[];
+  directoryMap?: DirectoryMap | null;
+  conventions?: ProjectConventionsSummary | null;
 }
 
 export class CompileContextPackUseCase {
@@ -82,6 +86,8 @@ export class CompileContextPackUseCase {
         dbEntitiesCount: dbEntities.length,
         dbEntities,
         technologyProfile,
+        directoryMap: input.directoryMap ?? null,
+        conventions: input.conventions ?? null,
         filesCount: stats.filesCount,
         symbolsCount: stats.symbolsCount,
       });

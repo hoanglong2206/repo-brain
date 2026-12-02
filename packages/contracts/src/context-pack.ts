@@ -75,3 +75,86 @@ export const CompileResultDtoSchema = z.object({
   compiledAt: z.string(),
 });
 export type CompileResultDto = z.infer<typeof CompileResultDtoSchema>;
+
+export const ProjectSpecPackSchema = z.object({
+  version: z.string().default('2.0.0'),
+  generatedAt: z.string(),
+  projectName: z.string(),
+  architectureOverview: z.string(),
+  projectClassification: z.unknown().nullable().optional(),
+  techStack: z.object({
+    languages: z.array(z.string()),
+    frameworks: z.array(z.string()),
+    databases: z.array(z.string()),
+    orms: z.array(z.string()),
+    uiLibraries: z.array(z.string()),
+    buildTools: z.array(z.string()),
+    testing: z.array(z.string()),
+  }),
+  normalizedDirectoryStructure: z.object({
+    patterns: z.array(z.unknown()),
+    layerSummary: z.record(z.string(), z.array(z.string())),
+    whereToCreate: z.record(z.string(), z.string()).default({}),
+  }),
+  codeConventions: z.unknown().nullable(),
+  activeNamingRules: z.array(NamingConventionEntrySchema),
+  gitRules: z.object({
+    branchPatterns: z.array(z.string()),
+    commitMessageRegex: z.string(),
+    commitFormat: z.string().optional(),
+    commitTypes: z.array(z.string()),
+    prChecklist: z.array(z.string()),
+  }),
+  exemplars: z.array(ExemplarEntrySchema),
+  verificationProfiles: z.array(VerificationProfileEntrySchema),
+});
+export type ProjectSpecPack = z.infer<typeof ProjectSpecPackSchema>;
+
+export const DbSchemaPackSchema = z.object({
+  version: z.string().default('2.0.0'),
+  generatedAt: z.string(),
+  engines: z.array(z.string()),
+  totalTables: z.number().int().nonnegative(),
+  totalRelations: z.number().int().nonnegative(),
+  schemas: z
+    .array(
+      z.object({
+        schemaName: z.string(),
+        tableCount: z.number().int().nonnegative(),
+        tableStyle: z.string(),
+      }),
+    )
+    .default([]),
+  tables: z.array(
+    z.object({
+      tableName: z.string(),
+      schemaName: z.string(),
+      mappedSymbolId: z.string().nullable(),
+      columns: z.array(
+        z.object({
+          name: z.string(),
+          type: z.string(),
+          nullable: z.boolean(),
+          isPrimaryKey: z.boolean(),
+        }),
+      ),
+      relations: z.array(
+        z.object({
+          field: z.string(),
+          targetTable: z.string(),
+          kind: z.string(),
+        }),
+      ),
+      referencedBy: z
+        .array(
+          z.object({
+            sourceTable: z.string(),
+            field: z.string(),
+            kind: z.string(),
+          }),
+        )
+        .default([]),
+    }),
+  ),
+});
+export type DbSchemaPack = z.infer<typeof DbSchemaPackSchema>;
