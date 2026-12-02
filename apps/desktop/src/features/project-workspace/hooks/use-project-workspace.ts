@@ -1,0 +1,93 @@
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useProjects } from '@/hooks';
+import { appQueryClient, queryKeys } from '@/lib/react-query';
+import { toast, useDesktopStore } from '@/stores';
+import { projectWorkspaceService } from '../services/project-workspace.service';
+
+export function useProjectWorkspace() {
+  const daemonUrl = useDesktopStore((state) => state.daemonUrl);
+  const setActiveRoute = useDesktopStore((state) => state.setActiveRoute);
+  const openScanModal = useDesktopStore((state) => state.openScanModal);
+  const { activeProject } = useProjects();
+
+  const activeProjectId = activeProject?.id ?? null;
+
+  const integrationQuery = useQuery({
+    queryKey: queryKeys.integrationStatus(daemonUrl, activeProjectId),
+    queryFn: () => projectWorkspaceService.getIntegrationStatus(activeProjectId!),
+    enabled: Boolean(activeProjectId),
+  });
+
+  const contextPackQuery = useQuery({
+    queryKey: queryKeys.contextPack(daemonUrl, activeProjectId),
+    queryFn: () => projectWorkspaceService.getContextPack(activeProjectId!),
+    enabled: Boolean(activeProjectId),
+  });
+
+  const syncMutation = useMutation({
+    mutationFn: () => {
+      if (!activeProject) throw new Error('No active project');
+      return projectWorkspaceService.triggerSync(activeProject.rootPath);
+    },
+    onSuccess: (res) => {
+      void appQueryClient.invalidateQueries({ queryKey: queryKeys.projects(daemonUrl) });
+      toast.success(
+        `Sync ${res.reason}`,
+        `${res.changedFilesCount} changed file(s) • ${res.durationMs}ms`,
+      );
+    },
+    onError: (err) => {
+      toast.error('Incremental sync failed', err instanceof Error ? err.message : 'Unknown error');
+    },
+  });
+
+  const compileMutation = useMutation({
+    mutationFn: () => {
+      if (!activeProject) throw new Error('No active project');
+      return projectWorkspaceService.compileContextPack(activeProject.id);
+    },
+    onSuccess: (res) => {
+      void appQueryClient.invalidateQueries({ queryKey: queryKeys.projects(daemonUrl) });
+      void appQueryClient.invalidateQueries({
+        queryKey: queryKeys.contextPack(daemonUrl, activeProjectId),
+      });
+      void appQueryClient.invalidateQueries({
+        queryKey: queryKeys.integrationStatus(daemonUrl, activeProjectId),
+      });
+      toast.success(
+        'Context Pack Compiled',
+        `Generated ${res.generatedFiles.length} file(s) in .repo-brain/shared/`,
+      );
+    },
+    onError: (err) => {
+      toast.error('Compile failed', err instanceof Error ? err.message : 'Unknown error');
+    },
+  });
+
+  const installHooksMutation = useMutation({
+    mutationFn: () => {
+      if (!activeProject) throw new Error('No active project');
+      return projectWorkspaceService.installHooks(activeProject.id);
+    },
+    onSuccess: (res) => {
+      void appQueryClient.invalidateQueries({
+        queryKey: queryKeys.integrationStatus(daemonUrl, activeProjectId),
+      });
+      toast.success('Git Hooks Installed', res.installedHooks.join(', '));
+    },
+    onError: (err) => {
+      toast.error('Hook installation failed', err instanceof Error ? err.message : 'Unknown error');
+    },
+  });
+
+  return {
+    activeProject,
+    integrationStatus: integrationQuery.data ?? null,
+    contextPack: contextPackQuery.data ?? null,
+    syncMutation,
+    compileMutation,
+    installHooksMutation,
+    goBackToRepositories: () => setActiveRoute('projects'),
+    openScanModal,
+  };
+}
