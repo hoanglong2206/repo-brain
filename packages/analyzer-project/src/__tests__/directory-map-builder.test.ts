@@ -73,10 +73,53 @@ describe('DirectoryMapBuilder', () => {
     expect(findDirectory(map.directories, 'src/routes')).toMatchObject({
       parentPath: 'src',
       purposeCategory: 'routes',
+      layer: 'presentation',
       directFileCount: 1,
     });
     expect(findDirectory(map.directories, 'src/routes').evidencePaths).toEqual([
       'src/routes/health.ts',
+    ]);
+  });
+
+  it('assigns architecture layers and aggregates cross-folder dependency flows', () => {
+    const map = new DirectoryMapBuilder().build(
+      [
+        createFile('src/controllers/order-controller.ts', 'TypeScript', 'route'),
+        createFile('src/services/order-service.ts', 'TypeScript', 'service'),
+        createFile('src/repositories/order-repo.ts', 'TypeScript', 'repository'),
+      ],
+      [
+        {
+          sourceId: 'src/controllers/order-controller.ts::createOrder',
+          targetId: 'src/services/order-service.ts::saveOrder',
+          edgeType: 'CALLS',
+          weight: 1,
+        },
+        {
+          sourceId: 'src/services/order-service.ts::__module__',
+          targetId: 'src/repositories/order-repo.ts::__module__',
+          edgeType: 'IMPORTS',
+          weight: 1,
+        },
+      ],
+    );
+
+    expect(findDirectory(map.directories, 'src/controllers').layer).toBe('presentation');
+    expect(findDirectory(map.directories, 'src/services').layer).toBe('application');
+    expect(findDirectory(map.directories, 'src/repositories').layer).toBe('data');
+    expect(map.dependencies).toEqual([
+      {
+        sourceDir: 'src/controllers',
+        targetDir: 'src/services',
+        edgeCount: 1,
+        edgeTypes: ['CALLS'],
+      },
+      {
+        sourceDir: 'src/services',
+        targetDir: 'src/repositories',
+        edgeCount: 1,
+        edgeTypes: ['IMPORTS'],
+      },
     ]);
   });
 });

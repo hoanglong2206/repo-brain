@@ -17,11 +17,23 @@ export type DirectoryPurposeCategory =
   | 'assets'
   | 'unknown';
 
+export type ArchitectureLayer =
+  | 'presentation'
+  | 'application'
+  | 'domain'
+  | 'infrastructure'
+  | 'data'
+  | 'shared'
+  | 'tooling'
+  | 'unknown';
+
 export interface DirectoryMapNode {
   path: string;
   parentPath: string | null;
   purposeCategory: DirectoryPurposeCategory;
   purpose: string;
+  layer?: ArchitectureLayer;
+  layerLabel?: string;
   confidence: number;
   directFileCount: number;
   totalFileCount: number;
@@ -31,8 +43,16 @@ export interface DirectoryMapNode {
   evidencePaths: string[];
 }
 
+export interface DirectoryDependencyFlow {
+  sourceDir: string;
+  targetDir: string;
+  edgeCount: number;
+  edgeTypes: string[];
+}
+
 export interface DirectoryMap {
   indexedFilesCount: number;
   directoryCount: number;
   directories: DirectoryMapNode[];
+  dependencies?: DirectoryDependencyFlow[];
 }

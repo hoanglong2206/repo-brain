@@ -2,6 +2,9 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { basename, extname, join, relative } from 'node:path';
 import type {
   IProjectProfiler,
+  ProjectArchetype,
+  ProjectClassification,
+  ProjectSubRole,
   TechnologyCategory,
   TechnologyFinding,
   TechnologyProfile,
@@ -63,6 +66,10 @@ const MANIFEST_NAMES = new Set([
   'composer.lock',
   'gemfile',
   'gemfile.lock',
+  'application.yml',
+  'application.yaml',
+  'application.properties',
+  '.env.example',
 ]);
 
 const EXCLUDED_DIRECTORY_NAMES = new Set([
@@ -104,6 +111,11 @@ interface ManifestDocument {
   content: string;
 }
 
+interface PackageSignalSummary {
+  hasBinEntry: boolean;
+  descriptions: string[];
+}
+
 export class ProjectProfiler implements IProjectProfiler {
   async analyzeProject(projectRoot: string, excludeDirs: string[]): Promise<TechnologyProfile> {
     const warnings: string[] = [];
@@ -113,6 +125,7 @@ export class ProjectProfiler implements IProjectProfiler {
       { count: number; paths: string[]; parserSupported: boolean }
     >();
     const manifests: ManifestDocument[] = [];
+    const readmeDocs: Array<{ path: string; content: string }> = [];
 
     await walkProject(
       projectRoot,
@@ -120,6 +133,7 @@ export class ProjectProfiler implements IProjectProfiler {
       excludedDirectories,
       languageCounts,
       manifests,
+      readmeDocs,
       warnings,
     );
 
@@ -168,17 +182,46 @@ export class ProjectProfiler implements IProjectProfiler {
       }
     }
 
+    const pkgSignals: PackageSignalSummary = { hasBinEntry: false, descriptions: [] };
+    let hasMonorepoWorkspace = false;
+
     for (const manifest of manifests) {
       const lowerName = manifest.name;
       const lowerContent = manifest.content.toLowerCase();
 
       if (lowerName === 'package.json') {
-        detectNodeTechnologies(manifest, lowerContent, addFinding, warnings);
+        const nodeMeta = detectNodeTechnologies(manifest, lowerContent, addFinding, warnings);
+        if (nodeMeta.hasWorkspace) hasMonorepoWorkspace = true;
+        if (nodeMeta.hasBin) pkgSignals.hasBinEntry = true;
+        if (nodeMeta.description && manifest.path === 'package.json') {
+          pkgSignals.descriptions.push(nodeMeta.description);
+        }
       } else if (lowerName === 'pom.xml' || lowerName.startsWith('build.gradle')) {
         addFinding('build-tool', lowerName === 'pom.xml' ? 'Maven' : 'Gradle', manifest.path, 0.99);
         if (lowerContent.includes('spring-boot')) {
           addFinding('framework', 'Spring Boot', manifest.path, 0.99);
         }
+        detectTextSignature(
+          lowerContent,
+          manifest.path,
+          [
+            ['spring-boot-starter-web', 'Spring Web', 'framework'],
+            ['spring-boot-starter-webflux', 'Spring WebFlux', 'framework'],
+            ['spring-boot-starter-data-jpa', 'JPA / Hibernate', 'orm'],
+            ['hibernate', 'JPA / Hibernate', 'orm'],
+            ['postgresql', 'PostgreSQL', 'database'],
+            ['mysql', 'MySQL', 'database'],
+            ['mariadb', 'MariaDB', 'database'],
+            ['ojdbc', 'Oracle DB', 'database'],
+            ['com.h2database', 'H2 Database', 'database'],
+            ['spring-boot-starter-data-mongodb', 'MongoDB', 'database'],
+            ['spring-boot-starter-data-redis', 'Redis', 'database'],
+            ['junit', 'JUnit', 'testing'],
+          ],
+          addFinding,
+        );
+        const xmlDesc = extractXmlTag(manifest.content, 'description');
+        if (xmlDesc && manifest.path === 'pom.xml') pkgSignals.descriptions.push(xmlDesc);
       } else if (
         lowerName === 'pyproject.toml' ||
         lowerName === 'requirements.txt' ||
@@ -189,9 +232,13 @@ export class ProjectProfiler implements IProjectProfiler {
           lowerContent,
           manifest.path,
           [
-            ['fastapi', 'FastAPI'],
-            ['django', 'Django'],
-            ['flask', 'Flask'],
+            ['fastapi', 'FastAPI', 'framework'],
+            ['django', 'Django', 'framework'],
+            ['flask', 'Flask', 'framework'],
+            ['sqlalchemy', 'SQLAlchemy', 'orm'],
+            ['psycopg', 'PostgreSQL', 'database'],
+            ['pymongo', 'MongoDB', 'database'],
+            ['pytest', 'pytest', 'testing'],
           ],
           addFinding,
         );
@@ -208,9 +255,10 @@ export class ProjectProfiler implements IProjectProfiler {
           lowerContent,
           manifest.path,
           [
-            ['github.com/gin-gonic/gin', 'Gin'],
-            ['github.com/labstack/echo', 'Echo'],
-            ['github.com/gofiber/fiber', 'Fiber'],
+            ['github.com/gin-gonic/gin', 'Gin', 'framework'],
+            ['github.com/labstack/echo', 'Echo', 'framework'],
+            ['github.com/gofiber/fiber', 'Fiber', 'framework'],
+            ['gorm.io/gorm', 'GORM', 'orm'],
           ],
           addFinding,
         );
@@ -220,9 +268,11 @@ export class ProjectProfiler implements IProjectProfiler {
           lowerContent,
           manifest.path,
           [
-            ['axum', 'Axum'],
-            ['actix-web', 'Actix Web'],
-            ['tauri', 'Tauri'],
+            ['axum', 'Axum', 'framework'],
+            ['actix-web', 'Actix Web', 'framework'],
+            ['tauri', 'Tauri', 'framework'],
+            ['sqlx', 'SQLx', 'orm'],
+            ['diesel', 'Diesel', 'orm'],
           ],
           addFinding,
         );
@@ -239,13 +289,25 @@ export class ProjectProfiler implements IProjectProfiler {
           lowerContent,
           manifest.path,
           [
-            ['laravel/framework', 'Laravel'],
-            ['symfony/framework-bundle', 'Symfony'],
+            ['laravel/framework', 'Laravel', 'framework'],
+            ['symfony/framework-bundle', 'Symfony', 'framework'],
           ],
           addFinding,
         );
       } else if (lowerName === 'gemfile') {
-        detectTextSignature(lowerContent, manifest.path, [['rails', 'Ruby on Rails']], addFinding);
+        detectTextSignature(
+          lowerContent,
+          manifest.path,
+          [['rails', 'Ruby on Rails', 'framework']],
+          addFinding,
+        );
+      } else if (
+        lowerName === 'application.yml' ||
+        lowerName === 'application.yaml' ||
+        lowerName === 'application.properties' ||
+        lowerName === '.env.example'
+      ) {
+        detectConfigDatabaseHints(lowerContent, manifest.path, addFinding);
       } else if (lowerName === 'composer.lock') {
         addFinding('package-manager', 'Composer', manifest.path, 0.99);
       } else if (lowerName === 'gemfile.lock') {
@@ -274,9 +336,12 @@ export class ProjectProfiler implements IProjectProfiler {
       }
     }
 
-    const languageFindingEntries = [...findings.values()].filter(
-      (finding) => finding.category === 'language',
-    );
+    const findingList = [...findings.values()].map((finding) => ({
+      ...finding,
+      evidencePaths: finding.evidencePaths.slice(0, MAX_EVIDENCE_PATHS),
+    }));
+
+    const languageFindingEntries = findingList.filter((finding) => finding.category === 'language');
     const sourceFilesCount = languageFindingEntries.reduce(
       (total, finding) => total + (finding.fileCount ?? 0),
       0,
@@ -285,15 +350,23 @@ export class ProjectProfiler implements IProjectProfiler {
       .filter((finding) => finding.parserSupported)
       .reduce((total, finding) => total + (finding.fileCount ?? 0), 0);
 
+    const classification = buildProjectClassification({
+      findings: findingList,
+      manifests,
+      readmeDocs,
+      descriptions: pkgSignals.descriptions,
+      hasBinEntry: pkgSignals.hasBinEntry,
+      hasMonorepoWorkspace,
+      sourceFilesCount,
+    });
+
     return {
       detectedAt: new Date().toISOString(),
       sourceFilesCount,
       parserSupportedFilesCount,
-      findings: [...findings.values()].map((finding) => ({
-        ...finding,
-        evidencePaths: finding.evidencePaths.slice(0, MAX_EVIDENCE_PATHS),
-      })),
+      findings: findingList,
       warnings,
+      classification,
     };
   }
 }
@@ -304,6 +377,7 @@ async function walkProject(
   excludedDirectories: Set<string>,
   languages: Map<string, { count: number; paths: string[]; parserSupported: boolean }>,
   manifests: ManifestDocument[],
+  readmeDocs: Array<{ path: string; content: string }>,
   warnings: string[],
 ): Promise<void> {
   let entries;
@@ -327,7 +401,15 @@ async function walkProject(
       ) {
         continue;
       }
-      await walkProject(root, absolutePath, excludedDirectories, languages, manifests, warnings);
+      await walkProject(
+        root,
+        absolutePath,
+        excludedDirectories,
+        languages,
+        manifests,
+        readmeDocs,
+        warnings,
+      );
       continue;
     }
 
@@ -349,6 +431,21 @@ async function walkProject(
     }
 
     const lowerName = basename(entry.name).toLowerCase();
+    if (lowerName === 'readme.md' && !relativePath.includes('/')) {
+      try {
+        const info = await stat(absolutePath);
+        if (info.size <= 64 * 1024) {
+          readmeDocs.push({
+            path: relativePath,
+            content: await readFile(absolutePath, 'utf8'),
+          });
+        }
+      } catch {
+        // Ignore unreadable README
+      }
+      continue;
+    }
+
     if (!isManifest(lowerName)) continue;
 
     try {
@@ -383,8 +480,11 @@ function detectNodeTechnologies(
     confidence: number,
   ) => void,
   warnings: string[],
-): void {
+): { hasWorkspace: boolean; hasBin: boolean; description?: string } {
   let parsed: {
+    description?: string;
+    bin?: unknown;
+    workspaces?: unknown;
     dependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
     packageManager?: string;
@@ -393,7 +493,7 @@ function detectNodeTechnologies(
     parsed = JSON.parse(manifest.content) as typeof parsed;
   } catch (error) {
     warnings.push(`Could not parse "${manifest.path}": ${errorMessage(error)}`);
-    return;
+    return { hasWorkspace: false, hasBin: false };
   }
 
   const dependencies = {
@@ -404,21 +504,46 @@ function detectNodeTechnologies(
     ['next', 'Next.js', 'framework'],
     ['react', 'React', 'framework'],
     ['vue', 'Vue', 'framework'],
+    ['nuxt', 'Nuxt', 'framework'],
     ['@angular/core', 'Angular', 'framework'],
     ['svelte', 'Svelte', 'framework'],
     ['@nestjs/core', 'NestJS', 'framework'],
     ['express', 'Express', 'framework'],
     ['fastify', 'Fastify', 'framework'],
+    ['hono', 'Hono', 'framework'],
     ['electron', 'Electron', 'framework'],
+    ['tailwindcss', 'Tailwind CSS', 'ui-library'],
+    ['@xyflow/react', 'React Flow', 'ui-library'],
+    ['@mui/material', 'Material UI', 'ui-library'],
+    ['antd', 'Ant Design', 'ui-library'],
+    ['lucide-react', 'Lucide Icons', 'ui-library'],
+    ['prisma', 'Prisma', 'database'],
+    ['@prisma/client', 'Prisma', 'database'],
+    ['drizzle-orm', 'Drizzle ORM', 'orm'],
+    ['typeorm', 'TypeORM', 'orm'],
+    ['mongoose', 'MongoDB (Mongoose)', 'database'],
+    ['pg', 'PostgreSQL', 'database'],
+    ['mysql2', 'MySQL', 'database'],
+    ['better-sqlite3', 'SQLite', 'database'],
+    ['sqlite3', 'SQLite', 'database'],
+    ['ioredis', 'Redis', 'database'],
+    ['redis', 'Redis', 'database'],
     ['vite', 'Vite', 'build-tool'],
     ['webpack', 'Webpack', 'build-tool'],
     ['turbo', 'Turborepo', 'build-tool'],
+    ['vitest', 'Vitest', 'testing'],
+    ['jest', 'Jest', 'testing'],
+    ['@playwright/test', 'Playwright', 'testing'],
   ];
 
   for (const [dependency, name, category] of signatures) {
     if (dependencies[dependency]) {
       addFinding(category, name, manifest.path, 0.99);
     }
+  }
+
+  if (Object.keys(dependencies).some((dep) => dep.startsWith('@radix-ui/'))) {
+    addFinding('ui-library', 'Radix UI / shadcn', manifest.path, 0.95);
   }
 
   if (parsed.packageManager) {
@@ -429,12 +554,18 @@ function detectNodeTechnologies(
   } else if (lowerContent.includes('"workspaces"')) {
     addFinding('build-tool', 'npm-compatible workspaces', manifest.path, 0.8);
   }
+
+  return {
+    hasWorkspace: Boolean(parsed.workspaces) || lowerContent.includes('"workspaces"'),
+    hasBin: Boolean(parsed.bin),
+    description: typeof parsed.description === 'string' ? parsed.description.trim() : undefined,
+  };
 }
 
 function detectTextSignature(
   content: string,
   evidencePath: string,
-  signatures: Array<[string, string]>,
+  signatures: Array<[string, string, TechnologyCategory]>,
   addFinding: (
     category: TechnologyCategory,
     name: string,
@@ -442,11 +573,243 @@ function detectTextSignature(
     confidence: number,
   ) => void,
 ): void {
-  for (const [signature, name] of signatures) {
+  for (const [signature, name, category] of signatures) {
     if (content.includes(signature)) {
-      addFinding('framework', name, evidencePath, 0.95);
+      addFinding(category, name, evidencePath, 0.95);
     }
   }
+}
+
+function detectConfigDatabaseHints(
+  lowerContent: string,
+  evidencePath: string,
+  addFinding: (
+    category: TechnologyCategory,
+    name: string,
+    evidencePath: string,
+    confidence: number,
+  ) => void,
+): void {
+  const hints: Array<[RegExp, string]> = [
+    [/jdbc:postgresql|postgres(ql)?:\/\//i, 'PostgreSQL'],
+    [/jdbc:mysql|mysql:\/\//i, 'MySQL'],
+    [/jdbc:oracle|oracle:/i, 'Oracle DB'],
+    [/jdbc:sqlite|\.sqlite/i, 'SQLite'],
+    [/mongodb(\+srv)?:\/\//i, 'MongoDB'],
+    [/redis:\/\//i, 'Redis'],
+  ];
+  for (const [pattern, name] of hints) {
+    if (pattern.test(lowerContent)) {
+      addFinding('database', name, evidencePath, 0.9);
+    }
+  }
+}
+
+const FRONTEND_FRAMEWORKS = new Set([
+  'React',
+  'Next.js',
+  'Vue',
+  'Nuxt',
+  'Angular',
+  'Svelte',
+  'Tailwind CSS',
+  'React Flow',
+  'Material UI',
+  'Ant Design',
+  'Radix UI / shadcn',
+]);
+
+const BACKEND_FRAMEWORKS = new Set([
+  'Express',
+  'Fastify',
+  'NestJS',
+  'Hono',
+  'Spring Boot',
+  'Spring Web',
+  'Spring WebFlux',
+  'FastAPI',
+  'Django',
+  'Flask',
+  'Gin',
+  'Echo',
+  'Fiber',
+  'Axum',
+  'Actix Web',
+  'ASP.NET Core',
+  'Laravel',
+  'Ruby on Rails',
+]);
+
+const DESKTOP_FRAMEWORKS = new Set(['Electron', 'Tauri']);
+
+function buildProjectClassification(params: {
+  findings: TechnologyFinding[];
+  manifests: ManifestDocument[];
+  readmeDocs: Array<{ path: string; content: string }>;
+  descriptions: string[];
+  hasBinEntry: boolean;
+  hasMonorepoWorkspace: boolean;
+  sourceFilesCount: number;
+}): ProjectClassification {
+  const namesByCategory = new Map<TechnologyCategory, string[]>();
+  for (const f of params.findings) {
+    const list = namesByCategory.get(f.category) ?? [];
+    list.push(f.name);
+    namesByCategory.set(f.category, list);
+  }
+
+  const frameworks = namesByCategory.get('framework') ?? [];
+  const uiLibs = namesByCategory.get('ui-library') ?? [];
+  const databases = namesByCategory.get('database') ?? [];
+  const orms = namesByCategory.get('orm') ?? [];
+  const languages = namesByCategory.get('language') ?? [];
+
+  const hasFrontend =
+    frameworks.some((name) => FRONTEND_FRAMEWORKS.has(name)) || uiLibs.length > 0;
+  const hasBackend = frameworks.some((name) => BACKEND_FRAMEWORKS.has(name));
+  const hasDesktop = frameworks.some((name) => DESKTOP_FRAMEWORKS.has(name));
+  const hasDatabase = databases.length > 0 || orms.length > 0;
+  const hasCli =
+    params.hasBinEntry || params.manifests.some((m) => m.path.startsWith('apps/cli/'));
+  const hasPackages = params.manifests.some((m) => m.path.startsWith('packages/'));
+
+  const subRoles: ProjectSubRole[] = [];
+  if (hasFrontend) subRoles.push('frontend');
+  if (hasBackend) subRoles.push('backend');
+  if (hasDesktop) subRoles.push('desktop');
+  if (hasCli) subRoles.push('cli');
+  if (hasDatabase) subRoles.push('database');
+  if (hasPackages || (subRoles.length === 0 && params.sourceFilesCount > 0)) {
+    subRoles.push('library');
+  }
+
+  const evidence: string[] = [];
+  let archetype: ProjectArchetype = 'unknown';
+  let archetypeLabel = 'Unclassified Repository';
+  let confidence = 0.6;
+
+  if (params.hasMonorepoWorkspace || params.manifests.filter((m) => m.name === 'package.json').length > 2) {
+    archetype = 'monorepo';
+    if (hasFrontend && hasBackend && hasDesktop) {
+      archetypeLabel = 'Monorepo (Desktop + Frontend + Backend)';
+    } else if (hasFrontend && hasBackend) {
+      archetypeLabel = 'Fullstack Monorepo (Frontend + Backend)';
+    } else if (hasBackend) {
+      archetypeLabel = 'Backend Monorepo';
+    } else if (hasFrontend) {
+      archetypeLabel = 'Frontend Monorepo';
+    } else {
+      archetypeLabel = 'Multi-Package Monorepo';
+    }
+    confidence = 0.95;
+    evidence.push('Multiple workspaces/manifests detected across repo');
+  } else if (hasFrontend && hasBackend) {
+    archetype = 'fullstack';
+    archetypeLabel = 'Fullstack Application (Frontend + Backend)';
+    confidence = 0.93;
+    evidence.push('Both Frontend UI and Backend server frameworks detected');
+  } else if (hasDesktop) {
+    archetype = 'desktop';
+    archetypeLabel = hasFrontend ? 'Desktop Application (Electron/Web UI)' : 'Desktop Application';
+    confidence = 0.95;
+    evidence.push('Desktop runtime framework detected');
+  } else if (hasBackend) {
+    archetype = 'backend';
+    archetypeLabel = 'Backend API / Service';
+    confidence = 0.94;
+    evidence.push('Server-side framework detected');
+  } else if (hasFrontend) {
+    archetype = 'frontend';
+    archetypeLabel = 'Frontend Web Application';
+    confidence = 0.94;
+    evidence.push('Client-side UI framework detected');
+  } else if (hasCli) {
+    archetype = 'cli';
+    archetypeLabel = 'CLI / Developer Tooling';
+    confidence = 0.9;
+    evidence.push('Binary/CLI entrypoint detected');
+  } else if (params.sourceFilesCount > 0) {
+    archetype = 'library';
+    archetypeLabel = 'Library / Shared Module';
+    confidence = 0.78;
+    evidence.push(`${languages[0] ?? 'Source'} modules without web/server app entrypoint`);
+  }
+
+  const primaryStack = Array.from(
+    new Set([
+      ...frameworks.slice(0, 3),
+      ...languages.filter((l) => l !== 'SQL' && l !== 'Prisma Schema').slice(0, 2),
+      ...orms.slice(0, 1),
+      ...databases.slice(0, 2),
+    ]),
+  ).slice(0, 6);
+
+  const readmeSummary = extractReadmeSummary(params.readmeDocs[0]?.content);
+  const manifestSummary = params.descriptions[0];
+  let purposeSummary = manifestSummary || readmeSummary;
+  if (!purposeSummary) {
+    purposeSummary =
+      primaryStack.length > 0
+        ? `${archetypeLabel} using ${primaryStack.join(', ')} (${params.sourceFilesCount} source files indexed).`
+        : `${archetypeLabel} (${params.sourceFilesCount} source files indexed).`;
+  } else if (readmeSummary && manifestSummary && readmeSummary !== manifestSummary) {
+    purposeSummary = `${manifestSummary}. ${readmeSummary}`;
+  }
+
+  return {
+    archetype,
+    archetypeLabel,
+    subRoles,
+    confidence,
+    purposeSummary: purposeSummary.slice(0, 400),
+    primaryStack,
+    evidence,
+  };
+}
+
+function extractReadmeSummary(readmeContent?: string): string | undefined {
+  if (!readmeContent) return undefined;
+  const paragraphs: string[] = [];
+  let buffer: string[] = [];
+
+  for (const rawLine of readmeContent.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (buffer.length > 0) {
+        paragraphs.push(buffer.join(' '));
+        buffer = [];
+      }
+      continue;
+    }
+    if (
+      line.startsWith('#') ||
+      line.startsWith('[![') ||
+      line.startsWith('![') ||
+      line.startsWith('<img') ||
+      line.startsWith('<div') ||
+      line.startsWith('---') ||
+      line.startsWith('```')
+    ) {
+      continue;
+    }
+    const cleaned = line
+      .replace(/^>\s*/, '')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/[*_`]/g, '')
+      .trim();
+    if (cleaned.length >= 24) {
+      buffer.push(cleaned);
+    }
+  }
+  if (buffer.length > 0) paragraphs.push(buffer.join(' '));
+
+  return paragraphs.find((p) => p.length >= 30)?.slice(0, 280);
+}
+
+function extractXmlTag(xml: string, tagName: string): string | undefined {
+  const match = new RegExp(`<${tagName}>([\\s\\S]*?)</${tagName}>`, 'i').exec(xml);
+  const cleaned = match?.[1]?.trim().replace(/\s+/g, ' ');
+  return cleaned && cleaned.length > 3 ? cleaned : undefined;
 }
 
 function errorMessage(error: unknown): string {

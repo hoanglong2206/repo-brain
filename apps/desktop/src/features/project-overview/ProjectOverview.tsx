@@ -8,6 +8,8 @@ import {
 } from '@/component/shared';
 import { Badge, Button, Card, CardContent } from '@/component/ui';
 import { ArchitectureSummaryCard } from './components/ArchitectureSummaryCard';
+import { ConventionsCard } from './components/ConventionsCard';
+import { DatabaseOverviewCard } from './components/DatabaseOverviewCard';
 import { useProjectOverview } from './hooks/use-project-overview';
 
 export function ProjectOverview() {
@@ -23,12 +25,14 @@ export function ProjectOverview() {
     refresh,
   } = useProjectOverview();
 
+  const technologyProfile = overview?.technologyProfile ?? activeProject?.technologyProfile ?? null;
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Project"
         highlight="Overview"
-        description="Understand the repository's technology, structure, and synthesized architecture."
+        description="Inspect project type (FE/BE/Fullstack), technology stack, architecture layers, database diagram, and code/Git conventions."
         actions={
           activeProject ? (
             <Button variant="outline" disabled={isRefreshing} onClick={() => void refresh()}>
@@ -71,18 +75,25 @@ export function ProjectOverview() {
 
           <ProjectMetricsGrid project={activeProject} />
 
-          <ArchitectureSummaryCard
-            summary={overview?.architectureSummary ?? null}
-            isLoading={overviewIsLoading}
-            error={overviewError}
+          <TechnologyProfileCard profile={technologyProfile} />
+
+          <DatabaseOverviewCard
+            dbEntities={overview?.dbEntities ?? []}
+            technologyProfile={technologyProfile}
           />
-          <TechnologyProfileCard
-            profile={overview?.technologyProfile ?? activeProject.technologyProfile}
-          />
+
+          <ConventionsCard conventions={overview?.conventions ?? null} />
+
           <DirectoryMapCard
             directoryMap={directoryMap}
             isLoading={directoryMapIsLoading}
             error={directoryMapError}
+          />
+
+          <ArchitectureSummaryCard
+            summary={overview?.architectureSummary ?? null}
+            isLoading={overviewIsLoading}
+            error={overviewError}
           />
         </>
       )}

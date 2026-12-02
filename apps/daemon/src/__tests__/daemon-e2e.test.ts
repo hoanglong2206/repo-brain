@@ -143,7 +143,20 @@ public class OrderController {
       expect(overviewRes.json()).toMatchObject({
         id: projectId,
         name: scanBody.project.name,
-        directoryMap: expect.objectContaining({ projectId }),
+        directoryMap: expect.objectContaining({
+          projectId,
+          dependencies: expect.any(Array),
+        }),
+        dbEntities: expect.arrayContaining([
+          expect.objectContaining({ tableName: 'Order' }),
+        ]),
+        conventions: expect.objectContaining({
+          fileNaming: expect.any(Object),
+          classNaming: expect.any(Object),
+          functionNaming: expect.any(Object),
+          loggingConvention: expect.any(Object),
+          gitConventions: expect.any(Object),
+        }),
       });
       expect(overviewRes.json()).toHaveProperty('architectureSummary');
 

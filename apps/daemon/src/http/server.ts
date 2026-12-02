@@ -20,6 +20,7 @@ import {
   ValidatePathRequestSchema,
   ValidatePathResponseDtoSchema,
 } from '@repo-brain/contracts';
+import { ConventionInspector, ProjectProfiler } from '@repo-brain/analyzer-project';
 import {
   getProjectIntegrationStatus,
   installProjectGitHooks,
@@ -38,6 +39,8 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
   const app = Fastify({ logger: false });
   const wsHub = new WsProgressHub();
   const workerPool = new ScanWorkerPool();
+  const conventionInspector = new ConventionInspector();
+  const projectProfiler = new ProjectProfiler();
 
   await app.register(cors, { origin: true });
   await app.register(websocket);
@@ -71,8 +74,11 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     const project = registry.getProjectById(req.params.id);
     if (!project) return reply.status(404).send({ error: 'Project not found' });
 
-    const files = await project.repository.getFiles();
-    const directoryMap = project.directoryMapBuilder.build(files);
+    const [files, edges] = await Promise.all([
+      project.repository.getFiles(),
+      project.repository.getAllEdges(),
+    ]);
+    const directoryMap = project.directoryMapBuilder.build(files, edges);
     return DirectoryMapDtoSchema.parse({ projectId: project.id, ...directoryMap });
   });
 
@@ -80,20 +86,41 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     const project = registry.getProjectById(req.params.id);
     if (!project) return reply.status(404).send({ error: 'Project not found' });
 
-    const [summary, files] = await Promise.all([
+    const [summary, files, symbols, edges, dbEntities] = await Promise.all([
       buildProjectSummary(project),
       project.repository.getFiles(),
+      project.repository.getAllSymbols(),
+      project.repository.getAllEdges(),
+      project.repository.getDbEntities(),
     ]);
-    const directoryMap = project.directoryMapBuilder.build(files);
+
+    const directoryMap = project.directoryMapBuilder.build(files, edges);
     const directoryMapDto = DirectoryMapDtoSchema.parse({
       projectId: project.id,
       ...directoryMap,
     });
 
+    const conventions = await conventionInspector.analyze({
+      projectRoot: project.rootPath,
+      files,
+      symbols,
+      gitRules: project.metadata.gitRules,
+      currentBranch: summary.syncState?.currentBranch ?? null,
+    });
+
+    let technologyProfile = summary.technologyProfile;
+    if (technologyProfile && !technologyProfile.classification && existsSync(project.rootPath)) {
+      technologyProfile = await projectProfiler.analyzeProject(project.rootPath, []);
+      await project.repository.saveTechnologyProfile(technologyProfile);
+    }
+
     return ProjectOverviewDtoSchema.parse({
       ...summary,
+      technologyProfile,
       architectureSummary: project.metadata.architectureSummary ?? null,
       directoryMap: directoryMapDto,
+      dbEntities,
+      conventions,
     });
   });
 

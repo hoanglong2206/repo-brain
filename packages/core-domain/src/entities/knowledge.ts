@@ -82,3 +82,35 @@ export interface CoChangeSuggestion {
   coupledFile: string;
   confidenceScore: number;
 }
+
+export interface ProjectConventionsSummary {
+  fileNaming: {
+    style: string;
+    description: string;
+    confidence: number;
+    examples: string[];
+  };
+  classNaming: {
+    style: string;
+    dominantSuffixes: string[];
+    examples: string[];
+  };
+  functionNaming: {
+    style: string;
+    patterns: string[];
+    examples: string[];
+  };
+  loggingConvention: {
+    library: string;
+    style: string;
+    evidencePaths: string[];
+    examples: string[];
+  };
+  gitConventions: {
+    currentBranch: string | null;
+    branchPatterns: string[];
+    commitFormat: string;
+    commitTypes: string[];
+    sampleCommits: string[];
+  };
+}

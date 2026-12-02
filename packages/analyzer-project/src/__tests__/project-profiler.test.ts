@@ -95,6 +95,38 @@ describe('ProjectProfiler', () => {
       expect.arrayContaining([expect.stringContaining('Could not parse "package.json"')]),
     );
   });
+
+  it('classifies frontend/backend/fullstack archetype and summarizes project purpose from README and manifests', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'repo-brain-profiler-cls-'));
+    projectRoots.push(root);
+    await write(
+      root,
+      'README.md',
+      '# Billing Hub\n\n[![CI](badge.svg)](link)\n\nManages automated invoice workflows and payment reconciliation for enterprise teams.\n',
+    );
+    await write(
+      root,
+      'package.json',
+      JSON.stringify({
+        description: 'Enterprise billing portal',
+        dependencies: { react: '^19.0.0', fastify: '^5.0.0', 'drizzle-orm': '^0.40.0', pg: '^8.13.0' },
+      }),
+    );
+    await write(root, 'src/App.tsx', 'export function App() { return null; }\n');
+    await write(root, 'src/server.ts', 'export const ok = true;\n');
+
+    const profile = await new ProjectProfiler().analyzeProject(root, []);
+
+    expect(profile.classification).toMatchObject({
+      archetype: 'fullstack',
+      subRoles: expect.arrayContaining(['frontend', 'backend', 'database']),
+    });
+    expect(profile.classification?.purposeSummary).toContain('Enterprise billing portal');
+    expect(profile.classification?.purposeSummary).toContain('invoice workflows');
+    expect(profile.classification?.primaryStack).toEqual(
+      expect.arrayContaining(['React', 'Fastify', 'Drizzle ORM', 'PostgreSQL']),
+    );
+  });
 });
 
 async function write(root: string, relativePath: string, content: string): Promise<void> {

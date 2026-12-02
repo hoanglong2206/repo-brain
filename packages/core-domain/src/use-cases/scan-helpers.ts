@@ -81,8 +81,10 @@ export async function extractSingleFile(params: {
   for (const dbExtractor of dbExtractors) {
     if (dbExtractor.supportsFile(relativePath)) {
       const parsed = await dbExtractor.extract(relativePath, content);
-      dbEntities.push(...parsed);
-      roleTag = 'db-schema';
+      if (parsed.length > 0) {
+        dbEntities.push(...parsed);
+        roleTag = 'db-schema';
+      }
     }
   }
 
