@@ -213,4 +213,118 @@ describe('SqliteGraphRepository', () => {
     await repo.clearAll();
     expect(await repo.getTechnologyProfile()).toBeNull();
   });
+
+  it('handles chunked frontier BFS across >400 nodes and computes getStats cleanly', async () => {
+    const now = new Date().toISOString();
+    const count = 450;
+    const files = Array.from({ length: count }, (_, i) => ({
+      path: `src/m${i}.ts`,
+      lang: 'typescript',
+      contentHash: `h${i}`,
+      roleTag: i === 449 ? 'module' : 'service',
+      isLegacy: i === 449,
+      hotspotScore: 0,
+      updatedAt: now,
+    }));
+    const symbols = Array.from({ length: count }, (_, i) => ({
+      id: `src/m${i}.ts::fn${i}`,
+      filePath: `src/m${i}.ts`,
+      name: `fn${i}`,
+      kind: 'function' as const,
+      signature: `function fn${i}()`,
+      startLine: 1,
+      endLine: 3,
+      exported: true,
+    }));
+    const edges = Array.from({ length: count - 1 }, (_, i) => ({
+      sourceId: 'src/m0.ts::fn0',
+      targetId: `src/m${i + 1}.ts::fn${i + 1}`,
+      edgeType: 'CALLS' as const,
+      weight: 0.9,
+    }));
+
+    await repo.upsertFiles(files);
+    await repo.upsertSymbols(symbols);
+    await repo.upsertEdges(edges);
+
+    const stats = await repo.getStats();
+    expect(stats.filesCount).toBe(count);
+    expect(stats.symbolsCount).toBe(count);
+    expect(stats.edgesCount).toBe(count - 1);
+
+    const bfs = await repo.traverseSubgraphBfs(['src/m0.ts::fn0'], 1, { excludeLegacy: true });
+    expect(bfs.symbols).toHaveLength(count - 1);
+    expect(bfs.excludedLegacyFilesCount).toBe(1);
+    expect(bfs.symbolDistances?.['src/m0.ts::fn0']).toBe(0);
+    expect(bfs.symbolDistances?.['src/m448.ts::fn448']).toBe(1);
+  });
+
+  it('commits full scan snapshots atomically and prunes business flows by entry file prefix', async () => {
+    const now = new Date().toISOString();
+    await repo.replaceFullScanSnapshot({
+      files: [
+        {
+          path: 'src/orders.ts',
+          lang: 'typescript',
+          contentHash: 'h1',
+          roleTag: 'controller',
+          isLegacy: false,
+          hotspotScore: 0,
+          updatedAt: now,
+        },
+        {
+          path: 'src/billing.ts',
+          lang: 'typescript',
+          contentHash: 'h2',
+          roleTag: 'controller',
+          isLegacy: false,
+          hotspotScore: 0,
+          updatedAt: now,
+        },
+      ],
+      symbols: [],
+      edges: [],
+      dbEntities: [],
+      coChanges: [],
+      conflicts: [],
+      learnedRules: [],
+      flows: [
+        {
+          id: 'flow_orders',
+          name: 'Orders',
+          domain: 'orders',
+          entryPointId: 'src/orders.ts::createOrder',
+          pathNodes: ['src/orders.ts'],
+          summary: 'Orders',
+          verified: false,
+        },
+        {
+          id: 'flow_billing',
+          name: 'Billing',
+          domain: 'billing',
+          entryPointId: 'src/billing.ts::pay',
+          pathNodes: ['src/billing.ts'],
+          summary: 'Billing',
+          verified: false,
+        },
+      ],
+      technologyProfile: {
+        detectedAt: now,
+        sourceFilesCount: 2,
+        parserSupportedFilesCount: 2,
+        findings: [],
+        warnings: [],
+      },
+      syncState: {
+        repoId: 'r1',
+        currentBranch: 'main',
+        lastIndexedSha: 'abc123',
+        lastSyncedAt: now,
+      },
+    });
+
+    await repo.deleteBusinessFlowsByEntryFiles(['src/orders.ts']);
+    const remaining = await repo.getBusinessFlows();
+    expect(remaining.map((f) => f.id)).toEqual(['flow_billing']);
+  });
 });

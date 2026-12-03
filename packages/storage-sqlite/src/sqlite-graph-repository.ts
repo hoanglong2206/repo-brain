@@ -10,6 +10,7 @@ import type {
   DbRelation,
   EdgeType,
   FileNode,
+  FullScanSnapshotPayload,
   IGraphRepository,
   LearnedRule,
   LearnedRuleStatus,
@@ -21,7 +22,11 @@ import type {
   TechnologyProfile,
   BusinessFlow,
 } from '@repo-brain/core-domain';
-import { createSqliteConnection, type SqliteConnection } from './connection.js';
+import {
+  createSqliteConnection,
+  type SqliteConnection,
+  type SqliteStatementLike,
+} from './connection.js';
 import {
   businessFlowsTable,
   coChangesTable,
@@ -35,47 +40,62 @@ import {
   technologyProfileTable,
 } from './schema.js';
 
+const SQLITE_IN_CHUNK = 400;
+
 export class SqliteGraphRepository implements IGraphRepository {
   private readonly conn: SqliteConnection;
+  private readonly stmtCache = new Map<string, SqliteStatementLike>();
 
   constructor(dbPath = ':memory:') {
     this.conn = createSqliteConnection(dbPath);
   }
 
+  private getStmt(key: string, querySql: string): SqliteStatementLike {
+    let cached = this.stmtCache.get(key);
+    if (!cached) {
+      cached = this.conn.raw.prepare(querySql);
+      this.stmtCache.set(key, cached);
+    }
+    return cached;
+  }
+
   close(): void {
+    this.stmtCache.clear();
     this.conn.close();
   }
 
   async upsertFiles(files: FileNode[]): Promise<void> {
     if (files.length === 0) return;
     const runTx = this.conn.raw.transaction(() => {
-      for (const file of files) {
-        this.conn.db
-          .insert(filesTable)
-          .values({
-            path: file.path,
-            lang: file.lang,
-            contentHash: file.contentHash,
-            roleTag: file.roleTag,
-            isLegacy: file.isLegacy,
-            hotspotScore: file.hotspotScore,
-            updatedAt: file.updatedAt,
-          })
-          .onConflictDoUpdate({
-            target: filesTable.path,
-            set: {
-              lang: file.lang,
-              contentHash: file.contentHash,
-              roleTag: file.roleTag,
-              isLegacy: file.isLegacy,
-              hotspotScore: file.hotspotScore,
-              updatedAt: file.updatedAt,
-            },
-          })
-          .run();
-      }
+      this.upsertFilesInternal(files);
     });
     runTx();
+  }
+
+  private upsertFilesInternal(files: FileNode[]): void {
+    const stmt = this.getStmt(
+      'upsertFiles',
+      `INSERT INTO files (path, lang, content_hash, role_tag, is_legacy, hotspot_score, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(path) DO UPDATE SET
+         lang = excluded.lang,
+         content_hash = excluded.content_hash,
+         role_tag = excluded.role_tag,
+         is_legacy = excluded.is_legacy,
+         hotspot_score = excluded.hotspot_score,
+         updated_at = excluded.updated_at`,
+    );
+    for (const file of files) {
+      stmt.run(
+        file.path,
+        file.lang,
+        file.contentHash,
+        file.roleTag,
+        file.isLegacy ? 1 : 0,
+        file.hotspotScore,
+        file.updatedAt,
+      );
+    }
   }
 
   async deleteFiles(paths: string[]): Promise<void> {
@@ -146,38 +166,37 @@ export class SqliteGraphRepository implements IGraphRepository {
   }
 
   private insertSymbolsInternal(symbols: SymbolNode[]): void {
-    const deleteFts = this.conn.raw.prepare('DELETE FROM symbols_fts WHERE symbol_id = ?');
-    const insertFts = this.conn.raw.prepare(
+    if (symbols.length === 0) return;
+    const upsertSym = this.getStmt(
+      'upsertSymbol',
+      `INSERT INTO symbols (id, file_path, name, kind, signature, start_line, end_line, exported)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         file_path = excluded.file_path,
+         name = excluded.name,
+         kind = excluded.kind,
+         signature = excluded.signature,
+         start_line = excluded.start_line,
+         end_line = excluded.end_line,
+         exported = excluded.exported`,
+    );
+    const deleteFts = this.getStmt('deleteFtsById', 'DELETE FROM symbols_fts WHERE symbol_id = ?');
+    const insertFts = this.getStmt(
+      'insertFts',
       'INSERT INTO symbols_fts (symbol_id, file_path, name, signature) VALUES (?, ?, ?, ?)',
     );
 
     for (const sym of symbols) {
-      this.conn.db
-        .insert(symbolsTable)
-        .values({
-          id: sym.id,
-          filePath: sym.filePath,
-          name: sym.name,
-          kind: sym.kind,
-          signature: sym.signature,
-          startLine: sym.startLine,
-          endLine: sym.endLine,
-          exported: sym.exported,
-        })
-        .onConflictDoUpdate({
-          target: symbolsTable.id,
-          set: {
-            filePath: sym.filePath,
-            name: sym.name,
-            kind: sym.kind,
-            signature: sym.signature,
-            startLine: sym.startLine,
-            endLine: sym.endLine,
-            exported: sym.exported,
-          },
-        })
-        .run();
-
+      upsertSym.run(
+        sym.id,
+        sym.filePath,
+        sym.name,
+        sym.kind,
+        sym.signature,
+        sym.startLine,
+        sym.endLine,
+        sym.exported ? 1 : 0,
+      );
       deleteFts.run(sym.id);
       insertFts.run(sym.id, sym.filePath, sym.name, sym.signature);
     }
@@ -254,20 +273,15 @@ export class SqliteGraphRepository implements IGraphRepository {
   }
 
   private insertEdgesInternal(edges: CodeEdge[]): void {
+    if (edges.length === 0) return;
+    const upsertEdge = this.getStmt(
+      'upsertEdge',
+      `INSERT INTO edges (source_id, target_id, edge_type, weight)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(source_id, target_id, edge_type) DO UPDATE SET weight = excluded.weight`,
+    );
     for (const edge of edges) {
-      this.conn.db
-        .insert(edgesTable)
-        .values({
-          sourceId: edge.sourceId,
-          targetId: edge.targetId,
-          edgeType: edge.edgeType,
-          weight: edge.weight,
-        })
-        .onConflictDoUpdate({
-          target: [edgesTable.sourceId, edgesTable.targetId, edgesTable.edgeType],
-          set: { weight: edge.weight },
-        })
-        .run();
+      upsertEdge.run(edge.sourceId, edge.targetId, edge.edgeType, edge.weight);
     }
   }
 
@@ -284,29 +298,103 @@ export class SqliteGraphRepository implements IGraphRepository {
       }));
   }
 
+  private fetchSymbolsMapByIds(ids: string[]): Map<string, SymbolNode> {
+    const result = new Map<string, SymbolNode>();
+    if (ids.length === 0) return result;
+    for (let i = 0; i < ids.length; i += SQLITE_IN_CHUNK) {
+      const chunk = ids.slice(i, i + SQLITE_IN_CHUNK);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = this.conn.raw
+        .prepare(
+          `SELECT id, file_path AS filePath, name, kind, signature, start_line AS startLine, end_line AS endLine, exported
+           FROM symbols WHERE id IN (${placeholders})`,
+        )
+        .all(...chunk) as Array<{
+        id: string;
+        filePath: string;
+        name: string;
+        kind: string;
+        signature: string;
+        startLine: number;
+        endLine: number;
+        exported: number;
+      }>;
+      for (const row of rows) {
+        result.set(row.id, {
+          id: row.id,
+          filePath: row.filePath,
+          name: row.name,
+          kind: row.kind as SymbolKind,
+          signature: row.signature,
+          startLine: row.startLine,
+          endLine: row.endLine,
+          exported: Boolean(row.exported),
+        });
+      }
+    }
+    return result;
+  }
+
+  private fetchLegacyFilesSet(filePaths: string[]): Set<string> {
+    const legacy = new Set<string>();
+    if (filePaths.length === 0) return legacy;
+    for (let i = 0; i < filePaths.length; i += SQLITE_IN_CHUNK) {
+      const chunk = filePaths.slice(i, i + SQLITE_IN_CHUNK);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = this.conn.raw
+        .prepare(`SELECT path FROM files WHERE path IN (${placeholders}) AND is_legacy = 1`)
+        .all(...chunk) as Array<{ path: string }>;
+      for (const row of rows) {
+        legacy.add(row.path);
+      }
+    }
+    return legacy;
+  }
+
+  private fetchIncidentEdgesForFrontier(frontierIds: string[]): CodeEdge[] {
+    if (frontierIds.length === 0) return [];
+    const seen = new Set<string>();
+    const edges: CodeEdge[] = [];
+    for (let i = 0; i < frontierIds.length; i += SQLITE_IN_CHUNK) {
+      const chunk = frontierIds.slice(i, i + SQLITE_IN_CHUNK);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = this.conn.raw
+        .prepare(
+          `SELECT source_id AS sourceId, target_id AS targetId, edge_type AS edgeType, weight
+           FROM edges WHERE source_id IN (${placeholders})
+           UNION
+           SELECT source_id AS sourceId, target_id AS targetId, edge_type AS edgeType, weight
+           FROM edges WHERE target_id IN (${placeholders})`,
+        )
+        .all(...chunk, ...chunk) as Array<{
+        sourceId: string;
+        targetId: string;
+        edgeType: string;
+        weight: number;
+      }>;
+      for (const row of rows) {
+        const key = `${row.sourceId}->${row.targetId}:${row.edgeType}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        edges.push({
+          sourceId: row.sourceId,
+          targetId: row.targetId,
+          edgeType: row.edgeType as EdgeType,
+          weight: row.weight,
+        });
+      }
+    }
+    return edges;
+  }
+
   async traverseSubgraphBfs(
     seedSymbolIds: string[],
     depth: number,
     options?: { excludeLegacy?: boolean },
   ): Promise<SubgraphTraversalResult> {
     const excludeLegacy = options?.excludeLegacy ?? true;
-    const allFiles = await this.getFiles();
-    const legacyPaths = new Set(allFiles.filter((f) => f.isLegacy).map((f) => f.path));
-
-    const allSymbols = await this.getAllSymbols();
-    const symbolMap = new Map(allSymbols.map((s) => [s.id, s]));
-
-    const allEdges = await this.getAllEdges();
-    const adjacency = new Map<string, CodeEdge[]>();
-    for (const edge of allEdges) {
-      const outList = adjacency.get(edge.sourceId) ?? [];
-      outList.push(edge);
-      adjacency.set(edge.sourceId, outList);
-
-      const inList = adjacency.get(edge.targetId) ?? [];
-      inList.push(edge);
-      adjacency.set(edge.targetId, inList);
-    }
+    const extractModuleFile = (nodeId: string): string | null =>
+      nodeId.endsWith('::__module__') ? nodeId.slice(0, -'::__module__'.length) : null;
 
     const visitedNodes = new Set<string>();
     const visitedModuleFiles = new Set<string>();
@@ -316,21 +404,28 @@ export class SqliteGraphRepository implements IGraphRepository {
     const collectedEdgeKeys = new Set<string>();
     const collectedEdges: CodeEdge[] = [];
 
-    const extractModuleFile = (nodeId: string): string | null =>
-      nodeId.endsWith('::__module__') ? nodeId.slice(0, -'::__module__'.length) : null;
-
-    const queue: Array<{ nodeId: string; dist: number }> = [];
-
+    const seedSymMap = this.fetchSymbolsMapByIds(seedSymbolIds);
+    const seedFileCandidates = new Set<string>();
     for (const seedId of seedSymbolIds) {
-      const sym = symbolMap.get(seedId);
+      const sym = seedSymMap.get(seedId);
+      const file = sym?.filePath ?? extractModuleFile(seedId);
+      if (file) seedFileCandidates.add(file);
+    }
+    const seedLegacyFiles = excludeLegacy
+      ? this.fetchLegacyFilesSet([...seedFileCandidates])
+      : new Set<string>();
+
+    let frontier: string[] = [];
+    for (const seedId of seedSymbolIds) {
+      const sym = seedSymMap.get(seedId);
       const moduleFile = sym?.filePath ?? extractModuleFile(seedId);
-      if (moduleFile && excludeLegacy && legacyPaths.has(moduleFile)) {
+      if (moduleFile && excludeLegacy && seedLegacyFiles.has(moduleFile)) {
         excludedLegacyFiles.add(moduleFile);
         continue;
       }
       if (!visitedNodes.has(seedId)) {
         visitedNodes.add(seedId);
-        queue.push({ nodeId: seedId, dist: 0 });
+        frontier.push(seedId);
         if (sym) {
           collectedSymbols.set(sym.id, sym);
           symbolDistances[sym.id] = 0;
@@ -340,40 +435,68 @@ export class SqliteGraphRepository implements IGraphRepository {
       }
     }
 
-    while (queue.length > 0) {
-      const current = queue.shift();
-      if (!current) continue;
-      if (current.dist >= depth) continue;
+    for (let currentDist = 0; currentDist < depth && frontier.length > 0; currentDist++) {
+      const nextDist = currentDist + 1;
+      const frontierSet = new Set(frontier);
+      const incidentEdges = this.fetchIncidentEdgesForFrontier(frontier);
 
-      const nextDist = current.dist + 1;
-      const incidentEdges = adjacency.get(current.nodeId) ?? [];
+      const candidateNeighborIds: string[] = [];
       for (const edge of incidentEdges) {
-        const neighborId = edge.sourceId === current.nodeId ? edge.targetId : edge.sourceId;
-        const neighborSym = symbolMap.get(neighborId);
-        const neighborFile = neighborSym?.filePath ?? extractModuleFile(neighborId);
-
-        if (neighborFile && excludeLegacy && legacyPaths.has(neighborFile)) {
-          excludedLegacyFiles.add(neighborFile);
-          continue;
+        if (frontierSet.has(edge.sourceId) && !visitedNodes.has(edge.targetId)) {
+          candidateNeighborIds.push(edge.targetId);
         }
-
-        const edgeKey = `${edge.sourceId}->${edge.targetId}:${edge.edgeType}`;
-        if (!collectedEdgeKeys.has(edgeKey)) {
-          collectedEdgeKeys.add(edgeKey);
-          collectedEdges.push(edge);
-        }
-
-        if (!visitedNodes.has(neighborId)) {
-          visitedNodes.add(neighborId);
-          if (neighborSym) {
-            collectedSymbols.set(neighborSym.id, neighborSym);
-            symbolDistances[neighborSym.id] = nextDist;
-          } else if (neighborFile) {
-            visitedModuleFiles.add(neighborFile);
-          }
-          queue.push({ nodeId: neighborId, dist: nextDist });
+        if (frontierSet.has(edge.targetId) && !visitedNodes.has(edge.sourceId)) {
+          candidateNeighborIds.push(edge.sourceId);
         }
       }
+
+      const uniqueCandidates = Array.from(new Set(candidateNeighborIds));
+      const neighborSymMap = this.fetchSymbolsMapByIds(uniqueCandidates);
+      const neighborFileCandidates = new Set<string>();
+      for (const id of uniqueCandidates) {
+        const file = neighborSymMap.get(id)?.filePath ?? extractModuleFile(id);
+        if (file) neighborFileCandidates.add(file);
+      }
+      const neighborLegacyFiles = excludeLegacy
+        ? this.fetchLegacyFilesSet([...neighborFileCandidates])
+        : new Set<string>();
+
+      const nextFrontier: string[] = [];
+      for (const edge of incidentEdges) {
+        const sourceInFrontier = frontierSet.has(edge.sourceId);
+        const targetInFrontier = frontierSet.has(edge.targetId);
+        const endpoints: string[] = [];
+        if (sourceInFrontier) endpoints.push(edge.targetId);
+        if (targetInFrontier && edge.sourceId !== edge.targetId) endpoints.push(edge.sourceId);
+
+        for (const neighborId of endpoints) {
+          const neighborSym = neighborSymMap.get(neighborId);
+          const neighborFile = neighborSym?.filePath ?? extractModuleFile(neighborId);
+          if (neighborFile && excludeLegacy && neighborLegacyFiles.has(neighborFile)) {
+            excludedLegacyFiles.add(neighborFile);
+            continue;
+          }
+
+          const edgeKey = `${edge.sourceId}->${edge.targetId}:${edge.edgeType}`;
+          if (!collectedEdgeKeys.has(edgeKey)) {
+            collectedEdgeKeys.add(edgeKey);
+            collectedEdges.push(edge);
+          }
+
+          if (!visitedNodes.has(neighborId)) {
+            visitedNodes.add(neighborId);
+            if (neighborSym) {
+              collectedSymbols.set(neighborSym.id, neighborSym);
+              symbolDistances[neighborSym.id] = nextDist;
+            } else if (neighborFile) {
+              visitedModuleFiles.add(neighborFile);
+            }
+            nextFrontier.push(neighborId);
+          }
+        }
+      }
+
+      frontier = nextFrontier;
     }
 
     const visitedFiles = Array.from(
@@ -392,29 +515,31 @@ export class SqliteGraphRepository implements IGraphRepository {
   async upsertDbEntities(entities: DbEntity[]): Promise<void> {
     if (entities.length === 0) return;
     const runTx = this.conn.raw.transaction(() => {
-      for (const entity of entities) {
-        this.conn.db
-          .insert(dbEntitiesTable)
-          .values({
-            tableName: entity.tableName,
-            schemaName: entity.schemaName,
-            columnsJson: JSON.stringify(entity.columns),
-            relationsJson: JSON.stringify(entity.relations),
-            mappedSymbolId: entity.mappedSymbolId,
-          })
-          .onConflictDoUpdate({
-            target: dbEntitiesTable.tableName,
-            set: {
-              schemaName: entity.schemaName,
-              columnsJson: JSON.stringify(entity.columns),
-              relationsJson: JSON.stringify(entity.relations),
-              mappedSymbolId: entity.mappedSymbolId,
-            },
-          })
-          .run();
-      }
+      this.upsertDbEntitiesInternal(entities);
     });
     runTx();
+  }
+
+  private upsertDbEntitiesInternal(entities: DbEntity[]): void {
+    const stmt = this.getStmt(
+      'upsertDbEntity',
+      `INSERT INTO db_entities (table_name, schema_name, columns_json, relations_json, mapped_symbol_id)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(table_name) DO UPDATE SET
+         schema_name = excluded.schema_name,
+         columns_json = excluded.columns_json,
+         relations_json = excluded.relations_json,
+         mapped_symbol_id = excluded.mapped_symbol_id`,
+    );
+    for (const entity of entities) {
+      stmt.run(
+        entity.tableName,
+        entity.schemaName,
+        JSON.stringify(entity.columns),
+        JSON.stringify(entity.relations),
+        entity.mappedSymbolId,
+      );
+    }
   }
 
   async getDbEntities(): Promise<DbEntity[]> {
@@ -434,28 +559,24 @@ export class SqliteGraphRepository implements IGraphRepository {
   async upsertCoChanges(pairs: CoChangePair[]): Promise<void> {
     if (pairs.length === 0) return;
     const runTx = this.conn.raw.transaction(() => {
-      for (const pair of pairs) {
-        this.conn.db
-          .insert(coChangesTable)
-          .values({
-            fileA: pair.fileA,
-            fileB: pair.fileB,
-            coCommitCount: pair.coCommitCount,
-            confidenceScore: pair.confidenceScore,
-            lastSeenAt: pair.lastSeenAt,
-          })
-          .onConflictDoUpdate({
-            target: [coChangesTable.fileA, coChangesTable.fileB],
-            set: {
-              coCommitCount: pair.coCommitCount,
-              confidenceScore: pair.confidenceScore,
-              lastSeenAt: pair.lastSeenAt,
-            },
-          })
-          .run();
-      }
+      this.upsertCoChangesInternal(pairs);
     });
     runTx();
+  }
+
+  private upsertCoChangesInternal(pairs: CoChangePair[]): void {
+    const stmt = this.getStmt(
+      'upsertCoChange',
+      `INSERT INTO co_changes (file_a, file_b, co_commit_count, confidence_score, last_seen_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(file_a, file_b) DO UPDATE SET
+         co_commit_count = excluded.co_commit_count,
+         confidence_score = excluded.confidence_score,
+         last_seen_at = excluded.last_seen_at`,
+    );
+    for (const pair of pairs) {
+      stmt.run(pair.fileA, pair.fileB, pair.coCommitCount, pair.confidenceScore, pair.lastSeenAt);
+    }
   }
 
   async getStrongCoChanges(filePaths: string[], minConfidence: number): Promise<CoChangePair[]> {
@@ -480,30 +601,47 @@ export class SqliteGraphRepository implements IGraphRepository {
   async upsertBusinessFlows(flows: BusinessFlow[]): Promise<void> {
     if (flows.length === 0) return;
     const runTx = this.conn.raw.transaction(() => {
-      for (const flow of flows) {
-        this.conn.db
-          .insert(businessFlowsTable)
-          .values({
-            id: flow.id,
-            name: flow.name,
-            domain: flow.domain,
-            entryPointId: flow.entryPointId,
-            pathNodesJson: JSON.stringify(flow.pathNodes),
-            summary: flow.summary,
-            verified: flow.verified,
-          })
-          .onConflictDoUpdate({
-            target: businessFlowsTable.id,
-            set: {
-              name: flow.name,
-              domain: flow.domain,
-              entryPointId: flow.entryPointId,
-              pathNodesJson: JSON.stringify(flow.pathNodes),
-              summary: flow.summary,
-              verified: flow.verified,
-            },
-          })
-          .run();
+      this.upsertBusinessFlowsInternal(flows);
+    });
+    runTx();
+  }
+
+  private upsertBusinessFlowsInternal(flows: BusinessFlow[]): void {
+    const stmt = this.getStmt(
+      'upsertBusinessFlow',
+      `INSERT INTO business_flows (id, name, domain, entry_point_id, path_nodes_json, summary, verified)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         name = excluded.name,
+         domain = excluded.domain,
+         entry_point_id = excluded.entry_point_id,
+         path_nodes_json = excluded.path_nodes_json,
+         summary = excluded.summary,
+         verified = excluded.verified`,
+    );
+    for (const flow of flows) {
+      stmt.run(
+        flow.id,
+        flow.name,
+        flow.domain,
+        flow.entryPointId,
+        JSON.stringify(flow.pathNodes),
+        flow.summary,
+        flow.verified ? 1 : 0,
+      );
+    }
+  }
+
+  async deleteBusinessFlowsByEntryFiles(filePaths: string[]): Promise<void> {
+    if (filePaths.length === 0) return;
+    const delStmt = this.getStmt(
+      'deleteFlowByEntryPrefix',
+      'DELETE FROM business_flows WHERE entry_point_id LIKE ?',
+    );
+    const runTx = this.conn.raw.transaction(() => {
+      for (const fp of filePaths) {
+        const normalized = fp.replace(/\\/g, '/');
+        delStmt.run(`${normalized}::%`);
       }
     });
     runTx();
@@ -781,37 +919,140 @@ export class SqliteGraphRepository implements IGraphRepository {
 
   async clearAll(): Promise<void> {
     const runTx = this.conn.raw.transaction(() => {
-      this.conn.raw.exec(`
-        DELETE FROM edges;
-        DELETE FROM symbols;
-        DELETE FROM symbols_fts;
-        DELETE FROM db_entities;
-        DELETE FROM co_changes;
-        DELETE FROM business_flows;
-        DELETE FROM conflicts;
-        DELETE FROM technology_profile;
-        DELETE FROM files;
-      `);
+      this.clearAllInternal();
+    });
+    runTx();
+  }
+
+  private clearAllInternal(): void {
+    this.conn.raw.exec(`
+      DELETE FROM edges;
+      DELETE FROM symbols;
+      DELETE FROM symbols_fts;
+      DELETE FROM db_entities;
+      DELETE FROM co_changes;
+      DELETE FROM business_flows;
+      DELETE FROM conflicts;
+      DELETE FROM technology_profile;
+      DELETE FROM files;
+    `);
+  }
+
+  async replaceFullScanSnapshot(snapshot: FullScanSnapshotPayload): Promise<void> {
+    const runTx = this.conn.raw.transaction(() => {
+      this.clearAllInternal();
+      this.upsertFilesInternal(snapshot.files);
+      this.insertSymbolsInternal(snapshot.symbols);
+      this.insertEdgesInternal(snapshot.edges);
+      this.upsertDbEntitiesInternal(snapshot.dbEntities);
+      this.upsertCoChangesInternal(snapshot.coChanges);
+      for (const c of snapshot.conflicts) {
+        this.conn.db
+          .insert(conflictsTable)
+          .values({
+            id: c.id,
+            category: c.category,
+            title: c.title,
+            description: c.description,
+            dominantPattern: c.dominantPattern,
+            legacyPattern: c.legacyPattern,
+            dominantFilesJson: JSON.stringify(c.dominantFiles),
+            legacyFilesJson: JSON.stringify(c.legacyFiles),
+            recencyScoreDominant: c.recencyScoreDominant,
+            recencyScoreLegacy: c.recencyScoreLegacy,
+            resolution: c.resolution,
+          })
+          .onConflictDoUpdate({
+            target: conflictsTable.id,
+            set: {
+              category: c.category,
+              title: c.title,
+              description: c.description,
+              dominantPattern: c.dominantPattern,
+              legacyPattern: c.legacyPattern,
+              dominantFilesJson: JSON.stringify(c.dominantFiles),
+              legacyFilesJson: JSON.stringify(c.legacyFiles),
+              recencyScoreDominant: c.recencyScoreDominant,
+              recencyScoreLegacy: c.recencyScoreLegacy,
+            },
+          })
+          .run();
+      }
+      for (const rule of snapshot.learnedRules) {
+        this.conn.db
+          .insert(learnedRulesTable)
+          .values({
+            id: rule.id,
+            title: rule.title,
+            ruleText: rule.ruleText,
+            scopeGlob: rule.scopeGlob,
+            status: rule.status,
+            sourcePr: rule.sourcePr,
+            createdAt: rule.createdAt,
+          })
+          .onConflictDoUpdate({
+            target: learnedRulesTable.id,
+            set: {
+              title: rule.title,
+              ruleText: rule.ruleText,
+              scopeGlob: rule.scopeGlob,
+              status: rule.status,
+              sourcePr: rule.sourcePr,
+            },
+          })
+          .run();
+      }
+      this.upsertBusinessFlowsInternal(snapshot.flows);
+      this.conn.db
+        .insert(technologyProfileTable)
+        .values({ key: 'latest', profileJson: JSON.stringify(snapshot.technologyProfile) })
+        .onConflictDoUpdate({
+          target: technologyProfileTable.key,
+          set: { profileJson: JSON.stringify(snapshot.technologyProfile) },
+        })
+        .run();
+      this.conn.db
+        .insert(syncStateTable)
+        .values({
+          repoId: snapshot.syncState.repoId,
+          currentBranch: snapshot.syncState.currentBranch,
+          lastIndexedSha: snapshot.syncState.lastIndexedSha,
+          lastSyncedAt: snapshot.syncState.lastSyncedAt,
+        })
+        .onConflictDoUpdate({
+          target: syncStateTable.repoId,
+          set: {
+            currentBranch: snapshot.syncState.currentBranch,
+            lastIndexedSha: snapshot.syncState.lastIndexedSha,
+            lastSyncedAt: snapshot.syncState.lastSyncedAt,
+          },
+        })
+        .run();
     });
     runTx();
   }
 
   async getStats(): Promise<RepoStats> {
-    const countOf = (table: string, whereClause = ''): number => {
-      const row = this.conn.raw
-        .prepare(`SELECT COUNT(*) AS cnt FROM ${table} ${whereClause}`)
-        .get() as { cnt: number };
-      return row?.cnt ?? 0;
-    };
+    const row = this.getStmt(
+      'getStats',
+      `SELECT
+        (SELECT COUNT(*) FROM files) AS filesCount,
+        (SELECT COUNT(*) FROM symbols) AS symbolsCount,
+        (SELECT COUNT(*) FROM edges) AS edgesCount,
+        (SELECT COUNT(*) FROM db_entities) AS dbEntitiesCount,
+        (SELECT COUNT(*) FROM business_flows) AS flowsCount,
+        (SELECT COUNT(*) FROM conflicts WHERE resolution = 'pending') AS pendingConflictsCount,
+        (SELECT COUNT(*) FROM learned_rules WHERE status = 'pending') AS pendingRulesCount`,
+    ).get() as RepoStats;
 
     return {
-      filesCount: countOf('files'),
-      symbolsCount: countOf('symbols'),
-      edgesCount: countOf('edges'),
-      dbEntitiesCount: countOf('db_entities'),
-      flowsCount: countOf('business_flows'),
-      pendingConflictsCount: countOf('conflicts', "WHERE resolution = 'pending'"),
-      pendingRulesCount: countOf('learned_rules', "WHERE status = 'pending'"),
+      filesCount: row?.filesCount ?? 0,
+      symbolsCount: row?.symbolsCount ?? 0,
+      edgesCount: row?.edgesCount ?? 0,
+      dbEntitiesCount: row?.dbEntitiesCount ?? 0,
+      flowsCount: row?.flowsCount ?? 0,
+      pendingConflictsCount: row?.pendingConflictsCount ?? 0,
+      pendingRulesCount: row?.pendingRulesCount ?? 0,
     };
   }
 }
