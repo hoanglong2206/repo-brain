@@ -17,6 +17,8 @@ export const API_ENDPOINTS = {
   projectIntegrationStatus: (projectId: string) => `/projects/${projectId}/integration-status`,
   projectInstallHooks: (projectId: string) => `/projects/${projectId}/install-hooks`,
   projectContextPack: (projectId: string) => `/projects/${projectId}/context-pack`,
+  projectWatcher: (projectId: string) => `/projects/${projectId}/watcher`,
+  projectTaskBundle: (projectId: string) => `/projects/${projectId}/task-bundle`,
 } as const;
 
 export const POLLING_INTERVALS = {

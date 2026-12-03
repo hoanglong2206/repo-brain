@@ -16,10 +16,9 @@ export function useProjectOverview() {
   });
 
   const refresh = async (): Promise<void> => {
-    await Promise.all([
-      overviewQuery.refetch(),
-      appQueryClient.invalidateQueries({ queryKey: queryKeys.projects(daemonUrl) }),
-    ]);
+    const freshOverview = await projectOverviewService.getOverview(projectId!, true);
+    appQueryClient.setQueryData(queryKeys.projectOverview(daemonUrl, projectId), freshOverview);
+    await appQueryClient.invalidateQueries({ queryKey: queryKeys.projects(daemonUrl) });
   };
 
   return {

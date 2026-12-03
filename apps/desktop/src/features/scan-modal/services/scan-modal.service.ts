@@ -18,7 +18,7 @@ export const scanModalService = {
     const { data } = await daemonAxios.post<{
       project: ProjectSummaryDto;
       scan?: { durationMs?: number };
-    }>(API_ENDPOINTS.PROJECT_SCAN, payload);
+    }>(API_ENDPOINTS.PROJECT_SCAN, payload, { timeout: 600_000 });
     return data;
   },
 };

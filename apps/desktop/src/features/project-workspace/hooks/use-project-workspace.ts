@@ -80,6 +80,40 @@ export function useProjectWorkspace() {
     },
   });
 
+  const watcherMutation = useMutation({
+    mutationFn: (enabled: boolean) => {
+      if (!activeProject) throw new Error('No active project');
+      return projectWorkspaceService.toggleWatcher(activeProject.id, enabled);
+    },
+    onSuccess: (res) => {
+      void appQueryClient.invalidateQueries({
+        queryKey: queryKeys.integrationStatus(daemonUrl, activeProjectId),
+      });
+      toast.success(
+        res.watcherActive ? 'Live Watcher Enabled' : 'Live Watcher Stopped',
+        res.watcherActive
+          ? 'File edits sync automatically after 1.5s debounce.'
+          : 'Stopped watching workspace files.',
+      );
+    },
+    onError: (err) => {
+      toast.error('Watcher toggle failed', err instanceof Error ? err.message : 'Unknown error');
+    },
+  });
+
+  const taskBundleMutation = useMutation({
+    mutationFn: (task: string) => {
+      if (!activeProject) throw new Error('No active project');
+      return projectWorkspaceService.planTaskBundle(activeProject.id, task);
+    },
+    onError: (err) => {
+      toast.error(
+        'Failed to generate Task Bundle',
+        err instanceof Error ? err.message : 'Unknown error',
+      );
+    },
+  });
+
   return {
     activeProject,
     integrationStatus: integrationQuery.data ?? null,
@@ -87,6 +121,8 @@ export function useProjectWorkspace() {
     syncMutation,
     compileMutation,
     installHooksMutation,
+    watcherMutation,
+    taskBundleMutation,
     goBackToRepositories: () => setActiveRoute('projects'),
     openScanModal,
   };

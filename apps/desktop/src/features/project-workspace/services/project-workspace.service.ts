@@ -3,7 +3,9 @@ import type {
   ContextPackPreviewDto,
   InstallHooksResponseDto,
   IntegrationStatusDto,
+  PlanTaskContextOutput,
   SyncResultDto,
+  WatcherStatusDto,
 } from '@repo-brain/contracts';
 import { API_ENDPOINTS } from '@/constant';
 import { daemonAxios } from '@/lib/axios';
@@ -42,6 +44,22 @@ export const projectWorkspaceService = {
   async getContextPack(projectId: string): Promise<ContextPackPreviewDto> {
     const { data } = await daemonAxios.get<ContextPackPreviewDto>(
       API_ENDPOINTS.projectContextPack(projectId),
+    );
+    return data;
+  },
+
+  async toggleWatcher(projectId: string, enabled: boolean): Promise<WatcherStatusDto> {
+    const { data } = await daemonAxios.post<WatcherStatusDto>(
+      API_ENDPOINTS.projectWatcher(projectId),
+      { enabled },
+    );
+    return data;
+  },
+
+  async planTaskBundle(projectId: string, task: string): Promise<PlanTaskContextOutput> {
+    const { data } = await daemonAxios.post<PlanTaskContextOutput>(
+      API_ENDPOINTS.projectTaskBundle(projectId),
+      { task },
     );
     return data;
   },

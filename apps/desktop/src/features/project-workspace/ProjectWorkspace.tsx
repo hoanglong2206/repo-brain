@@ -20,6 +20,7 @@ import { FlowExplorer } from '@/features/flow-explorer';
 import { ProjectOverview } from '@/features/project-overview';
 import { ContextPackPreviewCard } from './components/ContextPackPreviewCard';
 import { IntegrationPanelCard } from './components/IntegrationPanelCard';
+import { TaskBundleCard } from './components/TaskBundleCard';
 import { useProjectWorkspace } from './hooks/use-project-workspace';
 
 export function ProjectWorkspace() {
@@ -30,6 +31,8 @@ export function ProjectWorkspace() {
     syncMutation,
     compileMutation,
     installHooksMutation,
+    watcherMutation,
+    taskBundleMutation,
     goBackToRepositories,
   } = useProjectWorkspace();
 
@@ -119,12 +122,19 @@ export function ProjectWorkspace() {
             isCompiling={compileMutation.isPending}
             onCompile={() => compileMutation.mutate()}
           />
+          <TaskBundleCard
+            bundle={taskBundleMutation.data ?? null}
+            isGenerating={taskBundleMutation.isPending}
+            onGenerate={(task) => taskBundleMutation.mutate(task)}
+          />
           <IntegrationPanelCard
             projectRoot={activeProject.rootPath}
             status={integrationStatus}
             isInstallingHooks={installHooksMutation.isPending}
             hooksError={installHooksMutation.isError ? installHooksMutation.error.message : null}
             onInstallHooks={() => installHooksMutation.mutate()}
+            isTogglingWatcher={watcherMutation.isPending}
+            onToggleWatcher={(enabled) => watcherMutation.mutate(enabled)}
           />
         </TabsContent>
       </Tabs>
