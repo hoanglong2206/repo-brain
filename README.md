@@ -32,11 +32,11 @@ Các AI Agent thực thi task (App 2) thường gặp 4 vấn đề chí mạng 
 - **Dual Storage trong dự án đích:**
   - `.repo-brain/shared/` (commit vào Git cho cả team & App 2): `BUSINESS_FLOWS.md`, `PROJECT_SPEC.json`, `DB_SCHEMA.json`.
   - `.repo-brain/local/` (`.gitignore` cục bộ từng máy): `graph.sqlite` (Knowledge Graph + FTS5) và `llm-cache.json`.
-- **Ngôn ngữ phân tích ưu tiên giai đoạn đầu:**
-  - `TypeScript / JavaScript` (React, Next.js, NestJS)
-  - `Java` (Spring) — mở rộng qua plugin `ILanguageExtractor`
-  - DB Schema: `Prisma` (`.prisma`) và `SQL Migrations` (`.sql`)
-  - Technology Profile hiện nhận diện thêm một số ngôn ngữ phổ biến (Python, Go, Rust, C#, PHP, Ruby, Kotlin, Swift, Scala, Dart, Elixir) mà chưa khẳng định đã có AST extraction.
+- **Ngôn ngữ & DB được phân tích AST/Schema (0 token):**
+  - `TypeScript / JavaScript` (React, Next.js, NestJS, Express/Fastify)
+  - `Java` (Spring), `Python` (FastAPI/Django), `Go` (Gin/net-http) — mở rộng qua plugin `ILanguageExtractor`
+  - DB Schema: `Prisma` (`.prisma`), `Drizzle` (`.ts`/`.js`), `JPA Entity` (`.java`), `SQL Migrations` (`.sql`), và `Liquibase` (`.xml`/`.yaml`)
+  - Technology Profile còn nhận diện thêm Rust, C#, PHP, Ruby, Kotlin, Swift, Scala, Dart, Elixir ở mức nhận diện project & thư mục.
 - **3 chế độ LLM linh hoạt:** `deterministic-only` (không gửi dữ liệu ra ngoài), `ollama-local` (LLM cục bộ), `cloud` (OpenAI / Anthropic / Google qua Vercel AI SDK).
 
 ---
@@ -139,11 +139,12 @@ bun run build       # Build các packages và apps qua Turborepo
 
 ## 6. Kết nối MCP Server vào App 2 hoặc AI Clients
 
-Local Daemon cung cấp **4 MCP Tools** (Stdio & Streamable HTTP):
+Local Daemon cung cấp **5 MCP Tools** (Stdio & Streamable HTTP):
 1. `get_project_playbook(domains?: string[])`
 2. `query_impact_subgraph(query: string, entryFiles?: string[], depth?: number, maxTokens?: number)`
 3. `get_golden_exemplars(category: string)`
 4. `get_verification_profile(affectedPaths: string[])`
+5. `plan_task_context(task: string, entryFiles?: string[], maxTokens?: number)`
 
 ### Cách 1: Stdio Transport (Khuyên dùng cho Claude Desktop / Cursor / App 2 local process)
 Đảm bảo đã chạy `bun run build` hoặc chạy trực tiếp qua `tsx`/`bun`:

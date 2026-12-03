@@ -19,7 +19,7 @@ Tài liệu này mô tả thiết kế hệ thống của **`repo-brain`** (App 
 |    3) App 2 Context Pack Preview |          +-----------------+-----------------+
 +----------------+-----------------+          |   apps/daemon (Node.js Process)   |
                  | Local HTTP + WebSocket     |   - Fastify REST + WS Hub         |
-                 +--------------------------->|   - MCP Server (4 Tools + Guard)  |
+                 +--------------------------->|   - MCP Server (5 Tools + Guard)  |
                                               |   - Worker Pool (AST / Git / DB)  |
 +----------------------------------+          |   - Incremental Sync Orchestrator |
 |  apps/cli (Thin CLI in Git Hooks)|--------->|   - Composition Root (DI)         |
