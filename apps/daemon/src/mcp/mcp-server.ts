@@ -8,10 +8,12 @@ import {
   GetGoldenExemplarsOutputSchema,
   GetProjectPlaybookOutputSchema,
   GetVerificationProfileOutputSchema,
+  PlanTaskContextOutputSchema,
   QueryImpactSubgraphOutputSchema,
 } from '@repo-brain/contracts';
 import type { ManagedProject, ProjectRegistry } from '../project-registry.js';
 import { createCorrelationId, logger } from '../logger.js';
+import { buildTaskContextBundle } from '../task-bundle.js';
 
 export function createRepoBrainMcpServer(
   registry: ProjectRegistry,
@@ -201,6 +203,44 @@ export function createRepoBrainMcpServer(
       return {
         content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
       };
+    },
+  );
+
+  server.tool(
+    'plan_task_context',
+    'Build a unified, token-budgeted Pre-Plan Feature Bundle (matched flows, key signatures & security guards, DB impact & next migration sequence, whereToCreate slots, exemplars, and verification commands) for a coding task.',
+    {
+      task: z.string().min(1),
+      entryFiles: z.array(z.string()).optional(),
+      maxTokens: z.number().int().min(400).max(50000).default(5000),
+    },
+    async ({ task, entryFiles, maxTokens }) => {
+      const correlationId = createCorrelationId('mcp');
+      const project = getProject();
+      try {
+        const bundle = await buildTaskContextBundle(project, { task, entryFiles, maxTokens });
+        const payload = PlanTaskContextOutputSchema.parse(bundle);
+        logger.info({
+          component: 'daemon.mcp',
+          tool: 'plan_task_context',
+          correlationId,
+          estimatedTokens: payload.estimatedTokens,
+          matchedFlows: payload.matchedFlows.length,
+        });
+        return {
+          content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: err instanceof Error ? err.message : 'Failed to build task context bundle.',
+            },
+          ],
+        };
+      }
     },
   );
 

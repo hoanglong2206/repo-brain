@@ -8,6 +8,7 @@ import {
   GetGoldenExemplarsOutputSchema,
   GetProjectPlaybookOutputSchema,
   GetVerificationProfileOutputSchema,
+  PlanTaskContextOutputSchema,
   QueryImpactSubgraphOutputSchema,
 } from '@repo-brain/contracts';
 import { createDaemonServer } from '../http/server.js';
@@ -130,12 +131,13 @@ export function registerPaymentRoutes(app: { post: (p: string, fn: unknown) => v
 
       await client.connect(transport);
 
-      // 1. Verify all 4 MCP tools are registered
+      // 1. Verify all 5 MCP tools are registered
       const listed = await client.listTools();
       expect(listed.tools.map((t) => t.name).sort()).toEqual([
         'get_golden_exemplars',
         'get_project_playbook',
         'get_verification_profile',
+        'plan_task_context',
         'query_impact_subgraph',
       ]);
 
@@ -185,6 +187,40 @@ export function registerPaymentRoutes(app: { post: (p: string, fn: unknown) => v
         extractJsonToolText(verifyRaw as { content?: Array<{ type: string; text?: string }> }),
       );
       expect(verifyProfile.matchedProfiles.length).toBeGreaterThanOrEqual(1);
+
+      // 6. plan_task_context MCP tool + HTTP task-bundle + watcher toggle
+      const taskPlanRaw = await client.callTool({
+        name: 'plan_task_context',
+        arguments: { task: 'Update chargeCustomer payment flow' },
+      });
+      const taskPlan = PlanTaskContextOutputSchema.parse(
+        extractJsonToolText(taskPlanRaw as { content?: Array<{ type: string; text?: string }> }),
+      );
+      expect(taskPlan.impactFiles).toContain('src/payments/payment-service.ts');
+      expect(taskPlan.matchedFlows.length).toBeGreaterThanOrEqual(1);
+      expect(taskPlan.verificationProfiles.length).toBeGreaterThanOrEqual(1);
+
+      const bundleHttp = await app.inject({
+        method: 'POST',
+        url: `/projects/${projectId}/task-bundle`,
+        payload: { task: 'chargeCustomer payment' },
+      });
+      expect(bundleHttp.statusCode).toBe(200);
+      expect(PlanTaskContextOutputSchema.parse(bundleHttp.json()).estimatedTokens).toBeGreaterThan(0);
+
+      const watchOn = await app.inject({
+        method: 'POST',
+        url: `/projects/${projectId}/watcher`,
+        payload: { enabled: true },
+      });
+      expect(watchOn.statusCode).toBe(200);
+      const watchOff = await app.inject({
+        method: 'POST',
+        url: `/projects/${projectId}/watcher`,
+        payload: { enabled: false },
+      });
+      expect(watchOff.statusCode).toBe(200);
+      expect((watchOff.json() as { watcherActive: boolean }).watcherActive).toBe(false);
     } finally {
       await transport.close().catch(() => undefined);
       await client.close().catch(() => undefined);

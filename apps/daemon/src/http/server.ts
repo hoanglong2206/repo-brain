@@ -13,12 +13,15 @@ import {
   IncrementalSyncRequestSchema,
   InstallHooksResponseDtoSchema,
   IntegrationStatusDtoSchema,
+  PlanTaskContextInputSchema,
   ProjectOverviewDtoSchema,
   ProjectSummaryDtoSchema,
   TriggerScanRequestSchema,
   UpdateFlowRequestSchema,
   ValidatePathRequestSchema,
   ValidatePathResponseDtoSchema,
+  WatcherStatusDtoSchema,
+  WatcherToggleRequestSchema,
 } from '@repo-brain/contracts';
 import { ConventionInspector, ProjectProfiler } from '@repo-brain/analyzer-project';
 import { mergeDbEntities } from '@repo-brain/core-domain';
@@ -30,6 +33,8 @@ import {
 import { createCorrelationId, logger } from '../logger.js';
 import { createRepoBrainMcpServer } from '../mcp/mcp-server.js';
 import type { ManagedProject, ProjectRegistry } from '../project-registry.js';
+import { buildTaskContextBundle } from '../task-bundle.js';
+import { WorkspaceWatcherManager } from '../watchers/workspace-watcher.js';
 import { ScanWorkerPool } from '../workers/worker-pool.js';
 import { WsProgressHub } from './ws-hub.js';
 
@@ -42,6 +47,36 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
   const workerPool = new ScanWorkerPool();
   const conventionInspector = new ConventionInspector();
   const projectProfiler = new ProjectProfiler();
+  let compileForSync: ((project: ManagedProject) => Promise<void>) | null = null;
+
+  const watcherManager = new WorkspaceWatcherManager(async (projectId, changedRelativePaths) => {
+    const project = registry.getProjectById(projectId);
+    if (!project) return;
+    const syncRes = await registry.runExclusive(project.id, () =>
+      project.runIncrementalSync.execute({
+        repoId: project.id,
+        projectRoot: project.rootPath,
+        llmMode: registry.getDefaultLlmMode(),
+        overrideChangedPaths: changedRelativePaths,
+      }),
+    );
+    if (!syncRes.ok || !syncRes.value.synced) return;
+    project.metadata.cachedOverview = undefined;
+    if (syncRes.value.semanticChangeDetected && project.metadata.compiledAt && compileForSync) {
+      await registry.runExclusive(project.id, () => compileForSync!(project));
+    }
+    wsHub.broadcast({
+      type: 'sync:completed',
+      projectId: project.id,
+      changedFilesCount: syncRes.value.changedFilesCount,
+      semanticChangeDetected: syncRes.value.semanticChangeDetected,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.addHook('onClose', async () => {
+    watcherManager.closeAll();
+  });
 
   await app.register(cors, {
     origin: true,
@@ -77,6 +112,7 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
   app.delete<{ Params: { id: string }; Querystring: { deleteArtifacts?: string } }>(
     '/projects/:id',
     async (req, reply) => {
+      watcherManager.stop(req.params.id);
       const deleteArtifacts = req.query.deleteArtifacts === 'true';
       const removed = registry.removeProject(req.params.id, { deleteArtifacts });
       if (!removed) return reply.status(404).send({ error: 'Project not found' });
@@ -84,61 +120,108 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     },
   );
 
-  app.get<{ Params: { id: string } }>('/projects/:id/directory-map', async (req, reply) => {
-    const project = registry.getProjectById(req.params.id);
-    if (!project) return reply.status(404).send({ error: 'Project not found' });
+  app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
+    '/projects/:id/directory-map',
+    async (req, reply) => {
+      const project = registry.getProjectById(req.params.id);
+      if (!project) return reply.status(404).send({ error: 'Project not found' });
 
-    const [files, edges] = await Promise.all([
-      project.repository.getFiles(),
-      project.repository.getAllEdges(),
-    ]);
-    const directoryMap = project.directoryMapBuilder.build(files, edges);
-    return DirectoryMapDtoSchema.parse({ projectId: project.id, ...directoryMap });
-  });
+      const forceRefresh = req.query.refresh === 'true';
+      const [stats, syncState] = await Promise.all([
+        project.repository.getStats(),
+        project.repository.getSyncState(project.id),
+      ]);
+      const cacheKey = buildOverviewCacheKey(
+        syncState?.lastSyncedAt ?? null,
+        syncState?.currentBranch ?? null,
+        stats.filesCount,
+        stats.edgesCount,
+      );
 
-  app.get<{ Params: { id: string } }>('/projects/:id/overview', async (req, reply) => {
-    const project = registry.getProjectById(req.params.id);
-    if (!project) return reply.status(404).send({ error: 'Project not found' });
+      if (!forceRefresh && project.metadata.cachedOverview?.cacheKey === cacheKey) {
+        return DirectoryMapDtoSchema.parse({
+          projectId: project.id,
+          ...project.metadata.cachedOverview.directoryMap,
+        });
+      }
 
-    const [summary, files, symbols, edges, rawDbEntities] = await Promise.all([
-      buildProjectSummary(project),
-      project.repository.getFiles(),
-      project.repository.getAllSymbols(),
-      project.repository.getAllEdges(),
-      project.repository.getDbEntities(),
-    ]);
-    const dbEntities = mergeDbEntities(rawDbEntities);
+      const [files, edges] = await Promise.all([
+        project.repository.getFiles(),
+        project.repository.getAllEdges(),
+      ]);
+      const directoryMap = project.directoryMapBuilder.build(files, edges);
+      if (project.metadata.cachedOverview?.cacheKey === cacheKey) {
+        project.metadata.cachedOverview.directoryMap = directoryMap;
+      }
+      return DirectoryMapDtoSchema.parse({ projectId: project.id, ...directoryMap });
+    },
+  );
 
-    const directoryMap = project.directoryMapBuilder.build(files, edges);
-    const directoryMapDto = DirectoryMapDtoSchema.parse({
-      projectId: project.id,
-      ...directoryMap,
-    });
+  app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
+    '/projects/:id/overview',
+    async (req, reply) => {
+      const project = registry.getProjectById(req.params.id);
+      if (!project) return reply.status(404).send({ error: 'Project not found' });
 
-    const conventions = await conventionInspector.analyze({
-      projectRoot: project.rootPath,
-      files,
-      symbols,
-      dbEntities,
-      gitRules: project.metadata.gitRules,
-      currentBranch: summary.syncState?.currentBranch ?? null,
-    });
+      const forceRefresh = req.query.refresh === 'true';
+      const [summary, rawDbEntities] = await Promise.all([
+        buildProjectSummary(project),
+        project.repository.getDbEntities(),
+      ]);
+      const dbEntities = mergeDbEntities(rawDbEntities);
+      const cacheKey = buildOverviewCacheKey(
+        summary.syncState?.lastSyncedAt ?? null,
+        summary.syncState?.currentBranch ?? null,
+        summary.filesCount,
+        summary.edgesCount,
+      );
 
-    let technologyProfile = summary.technologyProfile;
-    if (technologyProfile && !technologyProfile.classification && existsSync(project.rootPath)) {
-      technologyProfile = await projectProfiler.analyzeProject(project.rootPath, []);
-      await project.repository.saveTechnologyProfile(technologyProfile);
-    }
+      let directoryMap = project.metadata.cachedOverview?.cacheKey === cacheKey && !forceRefresh
+        ? project.metadata.cachedOverview.directoryMap
+        : undefined;
+      let conventions = project.metadata.cachedOverview?.cacheKey === cacheKey && !forceRefresh
+        ? project.metadata.cachedOverview.conventions
+        : undefined;
 
-    return ProjectOverviewDtoSchema.parse({
-      ...summary,
-      technologyProfile,
-      architectureSummary: project.metadata.architectureSummary ?? null,
-      directoryMap: directoryMapDto,
-      dbEntities,
-      conventions,
-    });
-  });
+      if (!directoryMap || !conventions) {
+        const [files, symbols, edges] = await Promise.all([
+          project.repository.getFiles(),
+          project.repository.getAllSymbols(),
+          project.repository.getAllEdges(),
+        ]);
+        directoryMap = project.directoryMapBuilder.build(files, edges);
+        conventions = await conventionInspector.analyze({
+          projectRoot: project.rootPath,
+          files,
+          symbols,
+          dbEntities,
+          gitRules: project.metadata.gitRules,
+          currentBranch: summary.syncState?.currentBranch ?? null,
+        });
+        project.metadata.cachedOverview = { cacheKey, directoryMap, conventions };
+      }
+
+      const directoryMapDto = DirectoryMapDtoSchema.parse({
+        projectId: project.id,
+        ...directoryMap,
+      });
+
+      let technologyProfile = summary.technologyProfile;
+      if (technologyProfile && !technologyProfile.classification && existsSync(project.rootPath)) {
+        technologyProfile = await projectProfiler.analyzeProject(project.rootPath, []);
+        await project.repository.saveTechnologyProfile(technologyProfile);
+      }
+
+      return ProjectOverviewDtoSchema.parse({
+        ...summary,
+        technologyProfile,
+        architectureSummary: project.metadata.architectureSummary ?? null,
+        directoryMap: directoryMapDto,
+        dbEntities,
+        conventions,
+      });
+    },
+  );
 
   app.post('/projects/validate-path', async (req, reply) => {
     const parsed = ValidatePathRequestSchema.safeParse(req.body);
@@ -249,54 +332,58 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     const project = registry.getOrCreateProject(parsed.data.projectRoot);
     const llmMode = parsed.data.llmMode ?? registry.getDefaultLlmMode();
 
-    wsHub.broadcast({
-      type: 'scan:started',
-      projectId: project.id,
-      projectRoot: project.rootPath,
-      timestamp: new Date().toISOString(),
-    });
-
     try {
-      const output = await workerPool.runScan(project, llmMode, (progress) => {
+      const responsePayload = await registry.runExclusive(project.id, async () => {
         wsHub.broadcast({
-          type: 'scan:progress',
+          type: 'scan:started',
           projectId: project.id,
-          phase: progress.phase,
-          percent: progress.percent,
-          message: progress.message,
-          filesProcessed: progress.filesProcessed,
-          totalFiles: progress.totalFiles,
+          projectRoot: project.rootPath,
           timestamp: new Date().toISOString(),
         });
+
+        const output = await workerPool.runScan(project, llmMode, (progress) => {
+          wsHub.broadcast({
+            type: 'scan:progress',
+            projectId: project.id,
+            phase: progress.phase,
+            percent: progress.percent,
+            message: progress.message,
+            filesProcessed: progress.filesProcessed,
+            totalFiles: progress.totalFiles,
+            timestamp: new Date().toISOString(),
+          });
+        });
+
+        project.metadata.namingRules = output.namingRules;
+        project.metadata.gitRules = output.gitRules;
+        project.metadata.exemplars = output.exemplars;
+        project.metadata.verificationProfiles = output.verificationProfiles;
+        project.metadata.architectureSummary = output.architectureSummary;
+        project.metadata.domainGlossary = output.domainGlossary;
+        project.metadata.cachedOverview = undefined;
+
+        wsHub.broadcast({
+          type: 'scan:completed',
+          projectId: project.id,
+          filesCount: output.filesCount,
+          symbolsCount: output.symbolsCount,
+          flowsCount: output.flowsCount,
+          durationMs: output.durationMs,
+          timestamp: new Date().toISOString(),
+        });
+
+        logger.info({
+          component: 'daemon.http',
+          correlationId,
+          projectId: project.id,
+          filesCount: output.filesCount,
+          durationMs: output.durationMs,
+        });
+
+        const summary = await buildProjectSummary(project);
+        return { project: summary, scan: output };
       });
-
-      project.metadata.namingRules = output.namingRules;
-      project.metadata.gitRules = output.gitRules;
-      project.metadata.exemplars = output.exemplars;
-      project.metadata.verificationProfiles = output.verificationProfiles;
-      project.metadata.architectureSummary = output.architectureSummary;
-      project.metadata.domainGlossary = output.domainGlossary;
-
-      wsHub.broadcast({
-        type: 'scan:completed',
-        projectId: project.id,
-        filesCount: output.filesCount,
-        symbolsCount: output.symbolsCount,
-        flowsCount: output.flowsCount,
-        durationMs: output.durationMs,
-        timestamp: new Date().toISOString(),
-      });
-
-      logger.info({
-        component: 'daemon.http',
-        correlationId,
-        projectId: project.id,
-        filesCount: output.filesCount,
-        durationMs: output.durationMs,
-      });
-
-      const summary = await buildProjectSummary(project);
-      return { project: summary, scan: output };
+      return responsePayload;
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Scan failed';
       wsHub.broadcast({
@@ -310,6 +397,88 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     }
   });
 
+  const compileProjectAndBroadcast = async (
+    project: ManagedProject,
+    options?: {
+      architectureOverview?: string;
+      domainGlossary?: Record<string, string>;
+      legacyIgnorePaths?: string[];
+    },
+  ) => {
+    const [verificationProfiles, stats, dbEntities, syncState] = await Promise.all([
+      project.metadata.verificationProfiles.length > 0
+        ? Promise.resolve(project.metadata.verificationProfiles)
+        : project.workspaceReader.detectVerificationProfiles(project.rootPath),
+      project.repository.getStats(),
+      project.repository.getDbEntities(),
+      project.repository.getSyncState(project.id),
+    ]);
+
+    const cacheKey = buildOverviewCacheKey(
+      syncState?.lastSyncedAt ?? null,
+      syncState?.currentBranch ?? null,
+      stats.filesCount,
+      stats.edgesCount,
+    );
+
+    let directoryMap =
+      project.metadata.cachedOverview?.cacheKey === cacheKey
+        ? project.metadata.cachedOverview.directoryMap
+        : undefined;
+    let conventions =
+      project.metadata.cachedOverview?.cacheKey === cacheKey
+        ? project.metadata.cachedOverview.conventions
+        : undefined;
+
+    if (!directoryMap || !conventions) {
+      const [files, symbols, edges] = await Promise.all([
+        project.repository.getFiles(),
+        project.repository.getAllSymbols(),
+        project.repository.getAllEdges(),
+      ]);
+      directoryMap = project.directoryMapBuilder.build(files, edges);
+      conventions = await conventionInspector.analyze({
+        projectRoot: project.rootPath,
+        files,
+        symbols,
+        dbEntities,
+        gitRules: project.metadata.gitRules,
+        currentBranch: syncState?.currentBranch ?? null,
+      });
+      project.metadata.cachedOverview = { cacheKey, directoryMap, conventions };
+    }
+
+    const result = await project.compileContextPack.execute({
+      projectRoot: project.rootPath,
+      projectName: project.name,
+      architectureOverview: options?.architectureOverview ?? project.metadata.architectureSummary,
+      domainGlossary: options?.domainGlossary ?? project.metadata.domainGlossary,
+      namingRules: project.metadata.namingRules,
+      legacyIgnorePaths: options?.legacyIgnorePaths,
+      gitRules: project.metadata.gitRules,
+      exemplars: project.metadata.exemplars,
+      verificationProfiles,
+      directoryMap,
+      conventions,
+    });
+
+    if (result.ok) {
+      project.metadata.compiledAt = result.value.compiledAt;
+      wsHub.broadcast({
+        type: 'compile:completed',
+        projectId: project.id,
+        generatedFiles: result.value.generatedFiles,
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    return result;
+  };
+
+  compileForSync = async (project: ManagedProject): Promise<void> => {
+    await compileProjectAndBroadcast(project);
+  };
+
   app.post('/projects/sync', async (req, reply) => {
     const parsed = IncrementalSyncRequestSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -318,15 +487,24 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
 
     const correlationId = createCorrelationId('sync');
     const project = registry.getOrCreateProject(parsed.data.projectRoot);
-    const result = await project.runIncrementalSync.execute({
-      repoId: project.id,
-      projectRoot: project.rootPath,
-      llmMode: registry.getDefaultLlmMode(),
-    });
+    const result = await registry.runExclusive(project.id, () =>
+      project.runIncrementalSync.execute({
+        repoId: project.id,
+        projectRoot: project.rootPath,
+        llmMode: registry.getDefaultLlmMode(),
+      }),
+    );
 
     if (!result.ok) {
       logger.error({ component: 'daemon.http', correlationId, err: result.error.message });
       return reply.status(500).send({ error: result.error.message });
+    }
+
+    if (result.value.synced) {
+      project.metadata.cachedOverview = undefined;
+      if (result.value.semanticChangeDetected && project.metadata.compiledAt) {
+        await registry.runExclusive(project.id, () => compileProjectAndBroadcast(project));
+      }
     }
 
     wsHub.broadcast({
@@ -357,53 +535,13 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     const parsed = CompileContextPackRequestSchema.safeParse(req.body ?? {});
     if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
 
-    const [verificationProfiles, files, symbols, edges, dbEntities, syncState] = await Promise.all([
-      project.metadata.verificationProfiles.length > 0
-        ? Promise.resolve(project.metadata.verificationProfiles)
-        : project.workspaceReader.detectVerificationProfiles(project.rootPath),
-      project.repository.getFiles(),
-      project.repository.getAllSymbols(),
-      project.repository.getAllEdges(),
-      project.repository.getDbEntities(),
-      project.repository.getSyncState(project.id),
-    ]);
-
-    const directoryMap = project.directoryMapBuilder.build(files, edges);
-    const conventions = await conventionInspector.analyze({
-      projectRoot: project.rootPath,
-      files,
-      symbols,
-      dbEntities,
-      gitRules: project.metadata.gitRules,
-      currentBranch: syncState?.currentBranch ?? null,
-    });
-
-    const result = await project.compileContextPack.execute({
-      projectRoot: project.rootPath,
-      projectName: project.name,
-      architectureOverview:
-        parsed.data.architectureOverview ?? project.metadata.architectureSummary,
-      domainGlossary: parsed.data.domainGlossary ?? project.metadata.domainGlossary,
-      namingRules: project.metadata.namingRules,
-      legacyIgnorePaths: parsed.data.legacyIgnorePaths,
-      gitRules: project.metadata.gitRules,
-      exemplars: project.metadata.exemplars,
-      verificationProfiles,
-      directoryMap,
-      conventions,
-    });
+    const result = await registry.runExclusive(project.id, () =>
+      compileProjectAndBroadcast(project, parsed.data),
+    );
 
     if (!result.ok) {
       return reply.status(500).send({ error: result.error.message });
     }
-
-    project.metadata.compiledAt = result.value.compiledAt;
-    wsHub.broadcast({
-      type: 'compile:completed',
-      projectId: project.id,
-      generatedFiles: result.value.generatedFiles,
-      timestamp: new Date().toISOString(),
-    });
 
     return result.value;
   });
@@ -454,8 +592,48 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     if (!project) return reply.status(404).send({ error: 'Project not found' });
 
     const daemonBaseUrl = resolveDaemonBaseUrl(req.headers.host);
-    const status = await getProjectIntegrationStatus(project.id, project.rootPath, daemonBaseUrl);
+    const status = await getProjectIntegrationStatus(
+      project.id,
+      project.rootPath,
+      daemonBaseUrl,
+      watcherManager.isWatching(project.id),
+    );
     return IntegrationStatusDtoSchema.parse(status);
+  });
+
+  app.post<{ Params: { id: string } }>('/projects/:id/watcher', async (req, reply) => {
+    const project = registry.getProjectById(req.params.id);
+    if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+    const parsed = WatcherToggleRequestSchema.safeParse(req.body);
+    if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
+
+    if (parsed.data.enabled) {
+      watcherManager.start(project.id, project.rootPath);
+    } else {
+      watcherManager.stop(project.id);
+    }
+
+    return WatcherStatusDtoSchema.parse({
+      projectId: project.id,
+      watcherActive: watcherManager.isWatching(project.id),
+    });
+  });
+
+  app.post<{ Params: { id: string } }>('/projects/:id/task-bundle', async (req, reply) => {
+    const project = registry.getProjectById(req.params.id);
+    if (!project) return reply.status(404).send({ error: 'Project not found' });
+
+    const parsed = PlanTaskContextInputSchema.safeParse(req.body);
+    if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
+
+    try {
+      return await buildTaskContextBundle(project, parsed.data);
+    } catch (err) {
+      return reply.status(500).send({
+        error: err instanceof Error ? err.message : 'Failed to build task context bundle',
+      });
+    }
   });
 
   app.post<{ Params: { id: string } }>('/projects/:id/install-hooks', async (req, reply) => {
@@ -492,9 +670,25 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
       sessionIdGenerator: undefined,
     });
 
-    await mcpServer.connect(transport);
-    await transport.handleRequest(req.raw, reply.raw, req.body);
-    return reply.hijack();
+    reply.raw.on('close', () => {
+      void transport.close().catch(() => undefined);
+      void mcpServer.close().catch(() => undefined);
+    });
+
+    try {
+      await mcpServer.connect(transport);
+      await transport.handleRequest(req.raw, reply.raw, req.body);
+      return reply.hijack();
+    } catch (err) {
+      void transport.close().catch(() => undefined);
+      void mcpServer.close().catch(() => undefined);
+      if (!reply.raw.headersSent) {
+        return reply.status(500).send({
+          error: err instanceof Error ? err.message : 'MCP transport failure',
+        });
+      }
+      return reply.hijack();
+    }
   });
 
   return { app, wsHub };
@@ -520,6 +714,15 @@ async function buildProjectSummary(project: ManagedProject) {
     technologyProfile,
     compiledAt: project.metadata.compiledAt,
   });
+}
+
+function buildOverviewCacheKey(
+  lastSyncedAt: string | null,
+  currentBranch: string | null,
+  filesCount: number,
+  edgesCount: number,
+): string {
+  return `${lastSyncedAt ?? ''}::${currentBranch ?? ''}::${filesCount}::${edgesCount}`;
 }
 
 function resolveDaemonBaseUrl(hostHeader?: string): string {

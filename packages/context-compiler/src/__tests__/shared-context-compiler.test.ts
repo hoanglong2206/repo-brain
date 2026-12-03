@@ -175,6 +175,37 @@ describe('SharedContextCompiler', () => {
           relations: [{ field: 'user_id', targetTable: 'users', kind: 'many-to-one' }],
         },
       ],
+      files: [
+        {
+          path: 'src/db/migration/02.ddl_orders.sql',
+          lang: 'sql',
+          contentHash: 'm2',
+          roleTag: 'db-schema',
+          isLegacy: false,
+          hotspotScore: 0,
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+      ],
+      symbols: [
+        {
+          id: 'src/orders/order-controller.ts::createOrderRoute',
+          filePath: 'src/orders/order-controller.ts',
+          name: 'createOrderRoute',
+          kind: 'function',
+          signature: 'export function createOrderRoute(req: OrderReq): Promise<OrderRes>',
+          startLine: 1,
+          endLine: 10,
+          exported: true,
+        },
+      ],
+      edges: [
+        {
+          sourceId: 'src/orders/order-service.ts::createOrder',
+          targetId: 'db::orders',
+          edgeType: 'USES_TABLE',
+          weight: 0.9,
+        },
+      ],
       filesCount: 12,
       symbolsCount: 40,
     });
@@ -213,11 +244,16 @@ describe('SharedContextCompiler', () => {
     expect(usersTable?.referencedBy).toEqual([
       { sourceTable: 'orders', field: 'user_id', kind: 'many-to-one' },
     ]);
+    expect(dbSchema.nextMigrationSequence).toBe('03');
+    const ordersTable = dbSchema.tables.find((t) => t.tableName === 'orders');
+    expect(ordersTable?.referencedInCodeFiles).toContain('src/orders/order-service.ts');
 
     const flowsMd = await readFile(join(sharedDir, 'BUSINESS_FLOWS.md'), 'utf8');
     expect(flowsMd).toContain('sample-commerce');
     expect(flowsMd).toContain('## 2. Feature & Resource Routing Matrix');
     expect(flowsMd).toContain('`consent-workflows`');
     expect(flowsMd).toContain('db::orders');
+    expect(flowsMd).toContain('Key Public Signatures & Guards');
+    expect(flowsMd).toContain('createOrderRoute(req: OrderReq)');
   });
 });

@@ -12,10 +12,12 @@ import {
   QueryImpactSubgraphUseCase,
   RunFullScanUseCase,
   RunIncrementalSyncUseCase,
+  type DirectoryMap,
   type ExemplarItem,
   type GitRulesSummary,
   type LlmMode,
   type NamingConventionRule,
+  type ProjectConventionsSummary,
   type VerificationProfileItem,
 } from '@repo-brain/core-domain';
 import { VercelLlmSynthesizer } from '@repo-brain/llm-synthesizer';
@@ -30,6 +32,11 @@ export interface ProjectCachedMetadata {
   architectureSummary?: string;
   domainGlossary: Record<string, string>;
   compiledAt: string | null;
+  cachedOverview?: {
+    cacheKey: string;
+    directoryMap: DirectoryMap;
+    conventions: ProjectConventionsSummary;
+  };
 }
 
 export interface ManagedProject {
@@ -64,6 +71,7 @@ export interface ProjectRegistryOptions {
 
 export class ProjectRegistry {
   private readonly projects = new Map<string, ManagedProject>();
+  private readonly operationQueues = new Map<string, Promise<unknown>>();
   private readonly registryPath: string | null;
 
   constructor(
@@ -78,6 +86,19 @@ export class ProjectRegistry {
     }
 
     this.restorePersistedProjects();
+  }
+
+  /** Serialize concurrent scan/sync/compile operations per projectId to prevent SQLite write contention. */
+  async runExclusive<T>(projectId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.operationQueues.get(projectId) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(task);
+    const tracked = next.finally(() => {
+      if (this.operationQueues.get(projectId) === tracked) {
+        this.operationQueues.delete(projectId);
+      }
+    });
+    this.operationQueues.set(projectId, tracked);
+    return next;
   }
 
   getDefaultLlmMode(): LlmMode {

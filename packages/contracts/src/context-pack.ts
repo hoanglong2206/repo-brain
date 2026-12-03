@@ -116,6 +116,7 @@ export const DbSchemaPackSchema = z.object({
   engines: z.array(z.string()),
   totalTables: z.number().int().nonnegative(),
   totalRelations: z.number().int().nonnegative(),
+  nextMigrationSequence: z.string().nullable().default(null),
   schemas: z
     .array(
       z.object({
@@ -154,6 +155,8 @@ export const DbSchemaPackSchema = z.object({
           }),
         )
         .default([]),
+      referencedInCodeFiles: z.array(z.string()).default([]),
+      highFanIn: z.boolean().default(false),
     }),
   ),
 });

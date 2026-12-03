@@ -62,12 +62,24 @@ export const IntegrationStatusDtoSchema = z.object({
     postCheckout: z.boolean(),
   }),
   compiledFilesCount: z.number().int().nonnegative(),
+  watcherActive: z.boolean().default(false),
   mcpConfig: z.object({
     streamableHttpUrl: z.string(),
     stdioEntryArgs: z.array(z.string()),
   }),
 });
 export type IntegrationStatusDto = z.infer<typeof IntegrationStatusDtoSchema>;
+
+export const WatcherToggleRequestSchema = z.object({
+  enabled: z.boolean(),
+});
+export type WatcherToggleRequest = z.infer<typeof WatcherToggleRequestSchema>;
+
+export const WatcherStatusDtoSchema = z.object({
+  projectId: z.string(),
+  watcherActive: z.boolean(),
+});
+export type WatcherStatusDto = z.infer<typeof WatcherStatusDtoSchema>;
 
 export const InstallHooksResponseDtoSchema = z.object({
   installedHooks: z.array(z.string()),

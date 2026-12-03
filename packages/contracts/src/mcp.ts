@@ -87,3 +87,52 @@ export const GetVerificationProfileOutputSchema = z.object({
   matchedProfiles: z.array(VerificationProfileEntrySchema),
 });
 export type GetVerificationProfileOutput = z.infer<typeof GetVerificationProfileOutputSchema>;
+
+export const PlanTaskContextInputSchema = z.object({
+  task: z.string().min(1),
+  entryFiles: z.array(z.string()).optional(),
+  maxTokens: z.number().int().min(400).max(50000).default(5000),
+});
+export type PlanTaskContextInput = z.infer<typeof PlanTaskContextInputSchema>;
+
+export const TaskBundleSignatureSchema = z.object({
+  filePath: z.string(),
+  kind: z.string(),
+  name: z.string(),
+  signature: z.string(),
+});
+export type TaskBundleSignature = z.infer<typeof TaskBundleSignatureSchema>;
+
+export const TaskBundleDbImpactSchema = z.object({
+  tableName: z.string(),
+  schemaName: z.string(),
+  columns: z.array(z.string()),
+  referencedByTables: z.array(z.string()),
+  referencedInCodeFiles: z.array(z.string()),
+  highFanIn: z.boolean(),
+});
+export type TaskBundleDbImpact = z.infer<typeof TaskBundleDbImpactSchema>;
+
+export const PlanTaskContextOutputSchema = z.object({
+  task: z.string(),
+  matchedKeywords: z.array(z.string()),
+  matchedFlows: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      domain: z.string(),
+      pathNodes: z.array(z.string()),
+    }),
+  ),
+  impactFiles: z.array(z.string()),
+  keySignatures: z.array(TaskBundleSignatureSchema),
+  dbImpactTables: z.array(TaskBundleDbImpactSchema),
+  whereToCreate: z.record(z.string(), z.string()),
+  nextMigrationSequence: z.string().nullable(),
+  matchedExemplars: z.array(ExemplarEntrySchema),
+  verificationProfiles: z.array(VerificationProfileEntrySchema),
+  hotspotWarnings: z.array(ImpactHotspotWarningSchema),
+  estimatedTokens: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+});
+export type PlanTaskContextOutput = z.infer<typeof PlanTaskContextOutputSchema>;

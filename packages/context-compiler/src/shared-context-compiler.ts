@@ -172,22 +172,85 @@ function buildDbSchemaPack(input: ContextPackInput, compiledAt: string): DbSchem
     tableStyle: detectDominantCaseStyle(names),
   }));
 
+  const codeFilesByTable = new Map<string, Set<string>>();
+  for (const edge of input.edges ?? []) {
+    if (edge.edgeType !== 'USES_TABLE') continue;
+    const srcFile = edge.sourceId.split('::')[0];
+    if (!srcFile || srcFile.startsWith('db') || srcFile.startsWith('route')) continue;
+    const targetName = (
+      edge.targetId.startsWith('db::')
+        ? edge.targetId.slice(4)
+        : edge.targetId.split('::').pop() ?? edge.targetId
+    ).toLowerCase();
+    const set = codeFilesByTable.get(targetName) ?? new Set<string>();
+    set.add(srcFile);
+    codeFilesByTable.set(targetName, set);
+  }
+
   return {
     version: '2.0.0',
     generatedAt: compiledAt,
     engines,
     totalTables: entities.length,
     totalRelations,
+    nextMigrationSequence: inferNextMigrationSequence((input.files ?? []).map((f) => f.path)),
     schemas,
-    tables: entities.map((entity) => ({
-      tableName: entity.tableName,
-      schemaName: entity.schemaName,
-      mappedSymbolId: entity.mappedSymbolId,
-      columns: entity.columns,
-      relations: entity.relations,
-      referencedBy: incomingByTable.get(entity.tableName.toLowerCase()) ?? [],
-    })),
+    tables: entities.map((entity) => {
+      const lowerTable = entity.tableName.toLowerCase();
+      const bareLower = lowerTable.includes('.') ? lowerTable.split('.').pop()! : lowerTable;
+      const referencedBy =
+        incomingByTable.get(lowerTable) ?? incomingByTable.get(bareLower) ?? [];
+      const refCodeFiles = Array.from(
+        new Set([
+          ...(codeFilesByTable.get(lowerTable) ?? []),
+          ...(codeFilesByTable.get(bareLower) ?? []),
+        ]),
+      ).sort();
+      return {
+        tableName: entity.tableName,
+        schemaName: entity.schemaName,
+        mappedSymbolId: entity.mappedSymbolId,
+        columns: entity.columns,
+        relations: entity.relations,
+        referencedBy,
+        referencedInCodeFiles: refCodeFiles,
+        highFanIn: referencedBy.length >= 3 || refCodeFiles.length >= 4,
+      };
+    }),
   };
+}
+
+function inferNextMigrationSequence(filePaths: string[]): string | null {
+  let maxNumericPrefix = 0;
+  let numericWidth = 2;
+  let numericStyle: 'dot' | 'flyway' | null = null;
+
+  for (const p of filePaths) {
+    const base = p.split('/').pop() ?? p;
+    const dotMatch = /^(\d{2,4})\.(?:ddl|dml|mig|schema)_/i.exec(base);
+    if (dotMatch?.[1]) {
+      const n = Number.parseInt(dotMatch[1], 10);
+      if (n >= maxNumericPrefix) {
+        maxNumericPrefix = n;
+        numericWidth = dotMatch[1].length;
+        numericStyle = 'dot';
+      }
+      continue;
+    }
+
+    const flywayMatch = /^V(\d+)__/i.exec(base);
+    if (flywayMatch?.[1]) {
+      const n = Number.parseInt(flywayMatch[1], 10);
+      if (n >= maxNumericPrefix) {
+        maxNumericPrefix = n;
+        numericStyle = 'flyway';
+      }
+    }
+  }
+
+  if (!numericStyle) return null;
+  const next = maxNumericPrefix + 1;
+  return numericStyle === 'flyway' ? `V${next}` : String(next).padStart(numericWidth, '0');
 }
 
 function detectDominantCaseStyle(names: string[]): string {
@@ -259,6 +322,14 @@ function renderBusinessFlowsMarkdown(input: ContextPackInput, compiledAt: string
 
   const blueprintLines = buildNormalizedFlowBlueprint(input);
 
+  const symbolsByFile = new Map<string, Array<{ kind: string; signature: string; exported: boolean }>>();
+  for (const sym of input.symbols ?? []) {
+    if (!sym.exported && sym.kind !== 'route') continue;
+    const list = symbolsByFile.get(sym.filePath) ?? [];
+    list.push({ kind: sym.kind, signature: sym.signature, exported: sym.exported });
+    symbolsByFile.set(sym.filePath, list);
+  }
+
   const detailedFlowsSection =
     [...flowsByFeature.entries()].length > 0
       ? [...flowsByFeature.entries()]
@@ -269,7 +340,29 @@ function renderBusinessFlowsMarkdown(input: ContextPackInput, compiledAt: string
                   `- **${flow.name}**\n  - Path: \`${flow.pathNodes.join(' -> ')}\``,
               )
               .join('\n');
-            return `### Feature: \`${feature}\` (${group.length} flows)\n${items}`;
+
+            const featureFiles = Array.from(
+              new Set(
+                group.flatMap((f) =>
+                  f.pathNodes.filter((n) => !n.startsWith('route::') && !n.startsWith('db::')),
+                ),
+              ),
+            );
+            const sigLines: string[] = [];
+            for (const fp of featureFiles) {
+              for (const sym of symbolsByFile.get(fp) ?? []) {
+                if (sigLines.length >= 10) break;
+                const shortFile = fp.split('/').pop() ?? fp;
+                sigLines.push(`  - \`${shortFile}\` [${sym.kind}]: \`${sym.signature}\``);
+              }
+            }
+
+            const sigBlock =
+              sigLines.length > 0
+                ? `\n- **Key Public Signatures & Guards:**\n${sigLines.join('\n')}`
+                : '';
+
+            return `### Feature: \`${feature}\` (${group.length} flows)\n${items}${sigBlock}`;
           })
           .join('\n\n')
       : '*(No business flows synthesized yet)*';

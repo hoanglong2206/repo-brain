@@ -19,6 +19,7 @@ export async function getProjectIntegrationStatus(
   projectId: string,
   projectRoot: string,
   daemonBaseUrl: string,
+  watcherActive = false,
 ): Promise<IntegrationStatusDto> {
   const sharedDir = join(projectRoot, '.repo-brain', 'shared');
   const localDir = join(projectRoot, '.repo-brain', 'local');
@@ -59,6 +60,7 @@ export async function getProjectIntegrationStatus(
       postCheckout,
     },
     compiledFilesCount,
+    watcherActive,
     mcpConfig: {
       streamableHttpUrl: `${daemonBaseUrl.replace(/\/+$/, '')}/mcp`,
       stdioEntryArgs: [stdioEntryPath],
