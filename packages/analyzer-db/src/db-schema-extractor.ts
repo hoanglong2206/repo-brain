@@ -9,7 +9,10 @@ export class DbSchemaExtractor implements IDbExtractor {
       lower.endsWith('.ts') ||
       lower.endsWith('.mts') ||
       lower.endsWith('.js') ||
-      lower.endsWith('.java')
+      lower.endsWith('.java') ||
+      lower.endsWith('.xml') ||
+      lower.endsWith('.yaml') ||
+      lower.endsWith('.yml')
     );
   }
 
@@ -28,6 +31,18 @@ export class DbSchemaExtractor implements IDbExtractor {
     if (lower.endsWith('.java')) {
       if (!/@Entity\b/.test(content)) return [];
       return parseJavaJpaEntity(filePath, content);
+    }
+    if (lower.endsWith('.xml')) {
+      if (!/<databaseChangeLog\b/i.test(content) || !/<(?:createTable|addForeignKeyConstraint)\b/i.test(content)) {
+        return [];
+      }
+      return parseLiquibaseXml(filePath, content);
+    }
+    if (lower.endsWith('.yaml') || lower.endsWith('.yml')) {
+      if (!/\bdatabaseChangeLog\s*:/.test(content) || !/\bcreateTable\s*:/.test(content)) {
+        return [];
+      }
+      return parseLiquibaseYaml(filePath, content);
     }
     return [];
   }
@@ -264,19 +279,42 @@ export function parsePrismaSchema(filePath: string, content: string): DbEntity[]
 }
 
 export function parseSqlSchema(filePath: string, content: string): DbEntity[] {
-  const cleanSql = stripSqlComments(content);
+  // Normalize Oracle SQL*Plus standalone `/` delimiters cleanly before parsing blocks
+  const cleanSql = stripSqlComments(content).replace(/^\s*\/\s*$/gm, ';');
   const normalizedPath = filePath.replace(/\\/g, '/');
   const entityMap = new Map<string, DbEntity>();
 
   const getOrCreateEntity = (tableName: string, schemaName = 'public'): DbEntity => {
-    const key = tableName.toLowerCase();
-    const existing = entityMap.get(key);
-    if (existing) {
-      if (existing.schemaName === 'public' && schemaName !== 'public') {
-        existing.schemaName = schemaName;
+    const schemaLower = schemaName.toLowerCase();
+    const tableLower = tableName.toLowerCase();
+    const exactKey = `${schemaLower}::${tableLower}`;
+    const existingExact = entityMap.get(exactKey);
+    if (existingExact) return existingExact;
+
+    // Only reuse an existing 'public' placeholder if incoming schema is also 'public' or there's no conflict
+    if (schemaLower !== 'public') {
+      const publicKey = `public::${tableLower}`;
+      const existingPublic = entityMap.get(publicKey);
+      if (existingPublic) {
+        const hasOtherExplicitSchema = [...entityMap.values()].some(
+          (e) => e.tableName.toLowerCase() === tableLower && e.schemaName.toLowerCase() !== 'public',
+        );
+        if (!hasOtherExplicitSchema) {
+          entityMap.delete(publicKey);
+          existingPublic.schemaName = schemaName;
+          entityMap.set(exactKey, existingPublic);
+          return existingPublic;
+        }
       }
-      return existing;
+    } else {
+      const singleExplicitMatch = [...entityMap.values()].filter(
+        (e) => e.tableName.toLowerCase() === tableLower,
+      );
+      if (singleExplicitMatch.length === 1) {
+        return singleExplicitMatch[0]!;
+      }
     }
+
     const created: DbEntity = {
       tableName,
       schemaName,
@@ -284,13 +322,13 @@ export function parseSqlSchema(filePath: string, content: string): DbEntity[] {
       relations: [],
       mappedSymbolId: `${normalizedPath}::${tableName}`,
     };
-    entityMap.set(key, created);
+    entityMap.set(exactKey, created);
     return created;
   };
 
-  // 1. Extract CREATE TABLE blocks (tolerant of trailing TABLESPACE / ENGINE / WITH options before `;`)
+  // 1. Extract CREATE TABLE blocks (tolerant of GLOBAL TEMPORARY / trailing TABLESPACE / ENGINE / `/` options)
   const createStartRegex =
-    /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:([`"\w]+)\.)?([`"\w]+)\s*\(/gi;
+    /CREATE\s+(?:GLOBAL\s+TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:([`"\w]+)\.)?([`"\w]+)\s*\(/gi;
 
   let startMatch: RegExpExecArray | null;
   while ((startMatch = createStartRegex.exec(cleanSql)) !== null) {
@@ -480,4 +518,136 @@ function splitTopLevelCommas(input: string): string[] {
   }
   if (current.trim()) result.push(current);
   return result;
+}
+
+export function parseLiquibaseXml(filePath: string, content: string): DbEntity[] {
+  const normalizedPath = filePath.replace(/\\/g, '/');
+  const entityMap = new Map<string, DbEntity>();
+
+  const ensureTable = (tableName: string, schemaName = 'public'): DbEntity => {
+    const key = `${schemaName.toLowerCase()}::${tableName.toLowerCase()}`;
+    const existing = entityMap.get(key);
+    if (existing) return existing;
+    const created: DbEntity = {
+      tableName,
+      schemaName,
+      columns: [],
+      relations: [],
+      mappedSymbolId: `${normalizedPath}::${tableName}`,
+    };
+    entityMap.set(key, created);
+    return created;
+  };
+
+  const readAttr = (attrs: string, name: string): string | undefined => {
+    const m = new RegExp(`\\b${name}\\s*=\\s*["']([^"']*)["']`, 'i').exec(attrs);
+    return m?.[1];
+  };
+
+  const createTableRe = /<createTable\b([^>]*)>([\s\S]*?)<\/createTable>/gi;
+  let tableMatch: RegExpExecArray | null;
+  while ((tableMatch = createTableRe.exec(content)) !== null) {
+    const attrs = tableMatch[1] ?? '';
+    const body = tableMatch[2] ?? '';
+    const tableName = readAttr(attrs, 'tableName');
+    if (!tableName) continue;
+    const schemaName = readAttr(attrs, 'schemaName') || 'public';
+    const entity = ensureTable(tableName, schemaName);
+
+    const colRe = /<column\b([^>]*)(?:\/>|>([\s\S]*?)<\/column>)/gi;
+    let colMatch: RegExpExecArray | null;
+    while ((colMatch = colRe.exec(body)) !== null) {
+      const colAttrs = colMatch[1] ?? '';
+      const colInner = colMatch[2] ?? '';
+      const colName = readAttr(colAttrs, 'name');
+      const colType = readAttr(colAttrs, 'type') || 'VARCHAR';
+      if (!colName) continue;
+
+      const constraintMatch = /<constraints\b([^>]*)/i.exec(colInner);
+      const constraintAttrs = constraintMatch?.[1] ?? '';
+      const isPk = readAttr(constraintAttrs, 'primaryKey') === 'true';
+      const nullable = isPk ? false : readAttr(constraintAttrs, 'nullable') !== 'false';
+      entity.columns.push({ name: colName, type: colType, nullable, isPrimaryKey: isPk });
+    }
+  }
+
+  const fkRe = /<addForeignKeyConstraint\b([^>]*)\/?\s*>/gi;
+  let fkMatch: RegExpExecArray | null;
+  while ((fkMatch = fkRe.exec(content)) !== null) {
+    const attrs = fkMatch[1] ?? '';
+    const baseTable = readAttr(attrs, 'baseTableName');
+    const baseCol = readAttr(attrs, 'baseColumnNames')?.split(',')[0]?.trim();
+    const refTable = readAttr(attrs, 'referencedTableName');
+    const schemaName = readAttr(attrs, 'baseTableSchemaName') || 'public';
+    if (!baseTable || !baseCol || !refTable) continue;
+    const entity = ensureTable(baseTable, schemaName);
+    pushUniqueRelation(entity.relations, { field: baseCol, targetTable: refTable, kind: 'many-to-one' });
+  }
+
+  return [...entityMap.values()];
+}
+
+export function parseLiquibaseYaml(filePath: string, content: string): DbEntity[] {
+  const normalizedPath = filePath.replace(/\\/g, '/');
+  const lines = content.split(/\r?\n/);
+  const entities: DbEntity[] = [];
+  let currentTable: DbEntity | null = null;
+  let currentCol: DbColumn | null = null;
+
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    if (/^-?\s*createTable\s*:/.test(trimmed)) {
+      currentTable = {
+        tableName: '',
+        schemaName: 'public',
+        columns: [],
+        relations: [],
+        mappedSymbolId: normalizedPath,
+      };
+      currentCol = null;
+      entities.push(currentTable);
+      continue;
+    }
+
+    if (!currentTable) continue;
+
+    const tblName = /^tableName\s*:\s*['"]?([A-Za-z0-9_.-]+)['"]?/.exec(trimmed);
+    if (tblName?.[1] && !currentTable.tableName) {
+      currentTable.tableName = tblName[1];
+      currentTable.mappedSymbolId = `${normalizedPath}::${tblName[1]}`;
+      continue;
+    }
+    const schemaName = /^schemaName\s*:\s*['"]?([A-Za-z0-9_]+)['"]?/.exec(trimmed);
+    if (schemaName?.[1] && currentTable.columns.length === 0) {
+      currentTable.schemaName = schemaName[1];
+      continue;
+    }
+
+    const colName = /^-?\s*(?:column\s*:\s*)?name\s*:\s*['"]?([A-Za-z0-9_]+)['"]?/.exec(trimmed);
+    if (colName?.[1] && !trimmed.startsWith('constraintName')) {
+      currentCol = { name: colName[1], type: 'VARCHAR', nullable: true, isPrimaryKey: false };
+      currentTable.columns.push(currentCol);
+      continue;
+    }
+
+    if (currentCol) {
+      const colType = /^type\s*:\s*['"]?([^'"#]+?)['"]?$/.exec(trimmed);
+      if (colType?.[1]) {
+        currentCol.type = colType[1].trim();
+        continue;
+      }
+      if (/^primaryKey\s*:\s*true\b/i.test(trimmed)) {
+        currentCol.isPrimaryKey = true;
+        currentCol.nullable = false;
+        continue;
+      }
+      if (/^nullable\s*:\s*false\b/i.test(trimmed)) {
+        currentCol.nullable = false;
+      }
+    }
+  }
+
+  return entities.filter((e) => Boolean(e.tableName));
 }

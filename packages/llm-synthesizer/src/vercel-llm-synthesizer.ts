@@ -258,18 +258,18 @@ export function synthesizeDeterministic(
 
   // 1. Trace real call/import/implementation/DB paths starting from ALL Backend API Routes
   const routeSymbols = input.symbols.filter((s) => s.kind === 'route');
-  for (const routeSym of routeSymbols.slice(0, 200)) {
+  for (const routeSym of routeSymbols) {
     const domain = inferDomainFromPath(routeSym.filePath);
-    const traced = traceDirectedFlowChain(routeSym.filePath, adjacency, activeFileMap, 5, 7);
+    const traced = traceDirectedFlowChain(routeSym.filePath, adjacency, activeFileMap, 6, 12);
     const bodyNodes =
       traced.length > 1
         ? traced
-        : buildFallbackDomainChain(routeSym.filePath, domain, activeFiles, input.edges);
+        : buildFallbackDomainChain(routeSym.filePath, routeSym.name, domain, activeFiles, input.edges);
     const routeNode = `route::${routeSym.name}`;
     const pathNodes = bodyNodes[0] === routeNode ? bodyNodes : [routeNode, ...bodyNodes];
 
     pushFlow({
-      id: `flow_${slugify(routeSym.name)}_${slugify(routeSym.filePath).slice(0, 12)}`,
+      id: `flow_${slugify(`${routeSym.name}_${routeSym.filePath}`)}`,
       name: `API Flow: ${routeSym.name}`,
       domain,
       entryPointId: routeSym.id,
@@ -281,8 +281,8 @@ export function synthesizeDeterministic(
 
   // 2. Trace real UI component/screen -> hook -> service chains for Frontend / Desktop apps
   const uiEntryFiles = selectUiEntryFiles(activeFiles, symbolsByFile);
-  for (const entryFile of uiEntryFiles.slice(0, 30)) {
-    const traced = traceDirectedFlowChain(entryFile.path, adjacency, activeFileMap, 4, 6);
+  for (const entryFile of uiEntryFiles.slice(0, 60)) {
+    const traced = traceDirectedFlowChain(entryFile.path, adjacency, activeFileMap, 5, 10);
     if (traced.length < 2 && routeSymbols.length > 0) continue;
 
     const domain = inferDomainFromPath(entryFile.path);
@@ -483,7 +483,7 @@ function traceDirectedFlowChain(
   maxDepth: number,
   maxNodes: number,
 ): string[] {
-  const ordered: string[] = [startFile];
+  const ordered: Array<{ node: string; depth: number }> = [{ node: startFile, depth: 0 }];
   const visited = new Set<string>([startFile]);
   const dbNodes: string[] = [];
   const queue: Array<{ node: string; depth: number }> = [{ node: startFile, depth: 0 }];
@@ -503,24 +503,29 @@ function traceDirectedFlowChain(
       }
 
       if (ordered.length + dbNodes.length >= maxNodes) break;
-      ordered.push(neighbor.nodeId);
-      queue.push({ node: neighbor.nodeId, depth: current.depth + 1 });
+      const nextDepth = current.depth + 1;
+      ordered.push({ node: neighbor.nodeId, depth: nextDepth });
+      queue.push({ node: neighbor.nodeId, depth: nextDepth });
     }
   }
 
-  const fileOrder = ordered.slice().sort((a, b) => {
-    if (a === startFile) return -1;
-    if (b === startFile) return 1;
-    const roleA = activeFileMap.get(a)?.roleTag ?? 'module';
-    const roleB = activeFileMap.get(b)?.roleTag ?? 'module';
-    return rolePriority(roleA) - rolePriority(roleB);
-  });
+  // Preserve causal hop depth first, breaking ties within equal depth by architectural role
+  const fileOrder = ordered
+    .slice()
+    .sort((a, b) => {
+      if (a.depth !== b.depth) return a.depth - b.depth;
+      const roleA = activeFileMap.get(a.node)?.roleTag ?? 'module';
+      const roleB = activeFileMap.get(b.node)?.roleTag ?? 'module';
+      return rolePriority(roleA) - rolePriority(roleB);
+    })
+    .map((entry) => entry.node);
 
   return [...fileOrder, ...dbNodes].slice(0, maxNodes);
 }
 
 function buildFallbackDomainChain(
   routeFile: string,
+  routeName: string,
   domain: string,
   activeFiles: FileNode[],
   edges: CodeEdge[],
@@ -528,21 +533,28 @@ function buildFallbackDomainChain(
   const baseSlug = fileBaseLabel(routeFile)
     .replace(/(Controller|Route|Routes|Handler)$/i, '')
     .toLowerCase();
+  const routeSegment = (routeName.split(/\s+/)[1] ?? '')
+    .split('/')
+    .filter((s) => s && !s.startsWith(':') && !s.startsWith('{') && !/^v\d+$|^api$/i.test(s))
+    .pop()
+    ?.replace(/-/g, '')
+    .toLowerCase();
+
+  const matchesSlug = (filePath: string): boolean => {
+    const compact = filePath.toLowerCase().replace(/[-_]/g, '');
+    return (
+      (baseSlug.length >= 3 && compact.includes(baseSlug)) ||
+      (Boolean(routeSegment) && routeSegment!.length >= 3 && compact.includes(routeSegment!)) ||
+      filePath.includes(domain)
+    );
+  };
 
   const relatedServices = activeFiles
-    .filter(
-      (f) =>
-        f.roleTag === 'service' &&
-        (f.path.toLowerCase().includes(baseSlug) || f.path.includes(domain)),
-    )
+    .filter((f) => f.roleTag === 'service' && matchesSlug(f.path))
     .slice(0, 2)
     .map((f) => f.path);
   const relatedPersistence = activeFiles
-    .filter(
-      (f) =>
-        f.roleTag === 'persistence' &&
-        (f.path.toLowerCase().includes(baseSlug) || f.path.includes(domain)),
-    )
+    .filter((f) => f.roleTag === 'persistence' && matchesSlug(f.path))
     .slice(0, 2)
     .map((f) => f.path);
 
@@ -635,13 +647,14 @@ function rolePriority(role: string): number {
 }
 
 function slugify(value: string): string {
-  return (
+  const cleaned =
     value
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '_')
-      .replace(/^_+|_+$/g, '')
-      .slice(0, 48) || 'default'
-  );
+      .replace(/^_+|_+$/g, '') || 'default';
+  if (cleaned.length <= 48) return cleaned;
+  const shortHash = createHash('sha1').update(value).digest('hex').slice(0, 8);
+  return `${cleaned.slice(0, 39)}_${shortHash}`;
 }
 
 function capitalize(value: string): string {

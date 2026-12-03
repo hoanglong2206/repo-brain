@@ -70,7 +70,10 @@ export class NodeWorkspaceReader implements IWorkspaceReader {
         const rel = relative(rootDir, abs).replace(/\\/g, '/');
         const dotIdx = dirent.name.lastIndexOf('.');
         const ext = dotIdx >= 0 ? dirent.name.slice(dotIdx).toLowerCase() : '';
-        if (!ALLOWED_EXTENSIONS.has(ext)) continue;
+        const isLiquibaseCandidate =
+          (ext === '.xml' || ext === '.yaml' || ext === '.yml') &&
+          /(?:^|\/)(?:db|migration|migrations|liquibase|changelog)(?:\/|$)/i.test(rel);
+        if (!ALLOWED_EXTENSIONS.has(ext) && !isLiquibaseCandidate) continue;
 
         results.push({ relativePath: rel, absolutePath: abs });
       }

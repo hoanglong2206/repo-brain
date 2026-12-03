@@ -95,4 +95,76 @@ describe('DbSchemaExtractor', () => {
       relations: [{ field: 'CONTRACT_ID', targetTable: 'CM_CONTRACT', kind: 'many-to-one' }],
     });
   });
+
+  it('handles Oracle SQL*Plus / delimiters, multi-schema tables, and Liquibase XML/YAML changelogs', async () => {
+    const oracleSlashDdl = `
+      CREATE TABLE auth.users (
+        user_id VARCHAR2(36) PRIMARY KEY,
+        email VARCHAR2(120) NOT NULL
+      ) TABLESPACE USERS
+      /
+
+      CREATE TABLE billing.users (
+        billing_id VARCHAR2(36) PRIMARY KEY,
+        tax_code VARCHAR2(30)
+      )
+      /
+    `;
+    const sqlEntities = await extractor.extract('db/migration/01.ddl_users.sql', oracleSlashDdl);
+    expect(sqlEntities).toHaveLength(2);
+    expect(sqlEntities.map((e) => e.schemaName).sort()).toEqual(['auth', 'billing']);
+
+    const liquibaseXml = `
+      <databaseChangeLog>
+        <changeSet id="1" author="dev">
+          <createTable schemaName="core" tableName="audit_events">
+            <column name="id" type="BIGINT"><constraints primaryKey="true" nullable="false"/></column>
+            <column name="user_id" type="VARCHAR(64)"><constraints nullable="false"/></column>
+          </createTable>
+          <addForeignKeyConstraint baseTableSchemaName="core" baseTableName="audit_events" baseColumnNames="user_id" referencedTableName="users"/>
+        </changeSet>
+      </databaseChangeLog>
+    `;
+    const xmlEntities = await extractor.extract('db/changelog/001-audit.xml', liquibaseXml);
+    expect(xmlEntities).toHaveLength(1);
+    expect(xmlEntities[0]).toMatchObject({
+      tableName: 'audit_events',
+      schemaName: 'core',
+      columns: [
+        { name: 'id', type: 'BIGINT', isPrimaryKey: true, nullable: false },
+        { name: 'user_id', type: 'VARCHAR(64)', isPrimaryKey: false, nullable: false },
+      ],
+      relations: [{ field: 'user_id', targetTable: 'users', kind: 'many-to-one' }],
+    });
+
+    const liquibaseYaml = `
+databaseChangeLog:
+  - changeSet:
+      id: 2
+      changes:
+        - createTable:
+            schemaName: wallet
+            tableName: ledger_entries
+            columns:
+              - column:
+                  name: entry_id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: amount
+                  type: DECIMAL(18,2)
+    `;
+    const yamlEntities = await extractor.extract('db/changelog/002-ledger.yaml', liquibaseYaml);
+    expect(yamlEntities).toHaveLength(1);
+    expect(yamlEntities[0]).toMatchObject({
+      tableName: 'ledger_entries',
+      schemaName: 'wallet',
+      columns: [
+        { name: 'entry_id', type: 'UUID', isPrimaryKey: true, nullable: false },
+        { name: 'amount', type: 'DECIMAL(18,2)', isPrimaryKey: false, nullable: true },
+      ],
+    });
+  });
 });

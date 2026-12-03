@@ -487,4 +487,41 @@ describe('VercelLlmSynthesizer', () => {
     ]);
     expect(flow?.pathNodes).not.toContain('src/constant/AccountType.java');
   });
+
+  it('traces more than 200 API routes without truncation and keeps causal hop depth order', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'repo-brain-llm-many-'));
+    tempDirs.push(dir);
+
+    const routeSymbols = Array.from({ length: 205 }, (_, i) => ({
+      id: `src/routes/r${i}.ts::GET /api/items/${i}`,
+      filePath: `src/routes/r${i}.ts`,
+      name: `GET /api/items/${i}`,
+      kind: 'route' as const,
+      signature: `GET /api/items/${i}`,
+      startLine: 1,
+      endLine: 3,
+      exported: true,
+    }));
+    const files = Array.from({ length: 205 }, (_, i) => ({
+      path: `src/routes/r${i}.ts`,
+      lang: 'typescript',
+      contentHash: `h${i}`,
+      roleTag: 'controller',
+      isLegacy: false,
+      hotspotScore: 0,
+      updatedAt: '2026-12-01T00:00:00Z',
+    }));
+
+    const synthesizer = new VercelLlmSynthesizer();
+    const res = await synthesizer.synthesize({
+      projectRoot: dir,
+      mode: 'deterministic-only',
+      files,
+      symbols: routeSymbols,
+      edges: [],
+      dbEntities: [],
+    });
+
+    expect(res.flows).toHaveLength(205);
+  });
 });

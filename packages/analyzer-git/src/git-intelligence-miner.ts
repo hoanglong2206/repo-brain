@@ -83,12 +83,9 @@ export class GitIntelligenceMiner implements IGitMiner {
       const ageMs = Math.max(0, nowMs - commitMs);
       const recencyWeight = ageMs <= recencyWindowMs ? 1 : Math.exp(-(ageMs - recencyWindowMs) / recencyWindowMs);
 
-      const lowerSubj = commit.subject.toLowerCase();
-      const isFixCommit = options.hotspotCommitPrefixes.some((p) =>
-        lowerSubj.startsWith(p.toLowerCase()),
-      );
+      const isFixCommit = isHotspotFixCommit(commit.subject, options.hotspotCommitPrefixes);
 
-      const uniqueFiles = Array.from(new Set(commit.files.map((f) => f.replace(/\\/g, '/'))));
+      const uniqueFiles = Array.from(new Set(commit.files.map((f) => normalizeGitPath(f))));
       for (const file of uniqueFiles) {
         fileCommitCounts[file] = (fileCommitCounts[file] ?? 0) + 1;
         fileRecencyScores[file] = Math.max(fileRecencyScores[file] ?? 0, recencyWeight);
@@ -201,20 +198,40 @@ export class GitIntelligenceMiner implements IGitMiner {
       if (statusCode.startsWith('R') && parts[1] && parts[2]) {
         entries.push({
           status: 'renamed',
-          previousPath: parts[1].replace(/\\/g, '/'),
-          filePath: parts[2].replace(/\\/g, '/'),
+          previousPath: normalizeGitPath(parts[1]),
+          filePath: normalizeGitPath(parts[2]),
         });
       } else if (statusCode === 'A' && parts[1]) {
-        entries.push({ status: 'added', filePath: parts[1].replace(/\\/g, '/') });
+        entries.push({ status: 'added', filePath: normalizeGitPath(parts[1]) });
       } else if (statusCode === 'D' && parts[1]) {
-        entries.push({ status: 'deleted', filePath: parts[1].replace(/\\/g, '/') });
+        entries.push({ status: 'deleted', filePath: normalizeGitPath(parts[1]) });
       } else if (parts[1]) {
-        entries.push({ status: 'modified', filePath: parts[1].replace(/\\/g, '/') });
+        entries.push({ status: 'modified', filePath: normalizeGitPath(parts[1]) });
       }
     }
 
     return { currentBranch, headSha, entries };
   }
+}
+
+function normalizeGitPath(rawPath: string): string {
+  let clean = rawPath.trim();
+  if (clean.startsWith('"') && clean.endsWith('"') && clean.length >= 2) {
+    clean = clean.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+  }
+  return clean.replace(/\\/g, '/');
+}
+
+function isHotspotFixCommit(subject: string, configuredPrefixes: string[]): boolean {
+  const trimmed = subject.trim();
+  const lower = trimmed.toLowerCase();
+  if (configuredPrefixes.some((p) => lower.startsWith(p.toLowerCase()))) {
+    return true;
+  }
+  // Support bracketed prefixes (`[fix]: ...`, `[hotfix] ...`) and scoped Conventional Commits (`fix(auth): ...`, `fix!: ...`)
+  return /^(?:\[(?:fix|hotfix|bugfix)\]|(?:fix|hotfix|bugfix)(?:\([^)]+\))?[!:]?)(?:[:\s]|$)/i.test(
+    trimmed,
+  );
 }
 
 function parseGitLogOutput(raw: string): ParsedCommitRecord[] {
@@ -232,7 +249,7 @@ function parseGitLogOutput(raw: string): ParsedCommitRecord[] {
         files: [],
       };
     } else if (current && line.trim()) {
-      current.files.push(line.trim());
+      current.files.push(normalizeGitPath(line));
     }
   }
   if (current) records.push(current);
@@ -307,19 +324,26 @@ function inferGitRules(
   branchNames: string[],
   recencyScores: Record<string, number>,
 ): { gitRules: GitRulesSummary; gitConflict: ConflictItem | null } {
-  const conventionalCommits = commits.filter((c) =>
-    /^(feat|fix|refactor|docs|test|chore|perf|build)(\([a-z0-9-]+\))?: .+/.test(c.subject),
-  );
-  const nonConventionalCommits = commits.filter(
-    (c) => !/^(feat|fix|refactor|docs|test|chore|perf|build)(\([a-z0-9-]+\))?: .+/.test(c.subject),
-  );
+  const conventionalRe =
+    /^(?:(feat|fix|refactor|docs|test|chore|perf|build)(?:\([a-z0-9-]+\))?!?:|\[(feat|fix|refactor|docs|test|chore|hotfix|bugfix)\]\s*:?)\s+.+/i;
+  const conventionalCommits = commits.filter((c) => conventionalRe.test(c.subject));
+  const nonConventionalCommits = commits.filter((c) => !conventionalRe.test(c.subject));
   const conventionalCount = conventionalCommits.length;
   const usesConventional = commits.length === 0 || conventionalCount >= commits.length * 0.4;
+  const usesBracketed = commits.some((c) => /^\[[a-z0-9-]+\]/i.test(c.subject.trim()));
 
-  const detectedBranches = branchNames.filter((b) => b.includes('/')).slice(0, 6);
+  const detectedSlashBranches = branchNames.filter((b) => b.includes('/')).slice(0, 6);
+  const detectedUnderscoreBranches = branchNames
+    .filter((b) => /^(feat|feature|fix|hotfix|chore|refactor)_/i.test(b))
+    .slice(0, 6);
   const branchPatterns =
-    detectedBranches.length > 0
-      ? Array.from(new Set(detectedBranches.map((b) => `${b.split('/')[0]}/<short-description>`)))
+    detectedSlashBranches.length > 0 || detectedUnderscoreBranches.length > 0
+      ? Array.from(
+          new Set([
+            ...detectedSlashBranches.map((b) => `${b.split('/')[0]}/<short-description>`),
+            ...detectedUnderscoreBranches.map((b) => `${b.split('_')[0]}_<snake_case_topic>`),
+          ]),
+        )
       : ['feat/<short-description>', 'fix/<short-description>', 'refactor/<short-description>', 'chore/<short-description>'];
 
   let gitConflict: ConflictItem | null = null;
@@ -360,7 +384,9 @@ function inferGitRules(
     gitRules: {
       branchPatterns,
       commitMessageRegex: usesConventional
-        ? '^(feat|fix|refactor|docs|test|chore|perf|build)(\\([a-z0-9-]+\\))?: .+$'
+        ? usesBracketed
+          ? '^(\\[(feat|fix|refactor|docs|test|chore|hotfix)\\]|(feat|fix|refactor|docs|test|chore|perf|build)(\\([a-z0-9-]+\\))?):? .+$'
+          : '^(feat|fix|refactor|docs|test|chore|perf|build)(\\([a-z0-9-]+\\))?: .+$'
         : '^.{5,}$',
       commitTypes: ['feat', 'fix', 'refactor', 'docs', 'test', 'chore'],
       prChecklist: [
