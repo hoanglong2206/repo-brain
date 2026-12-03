@@ -13,8 +13,10 @@ export interface AstExtractionResult {
   edges: CodeEdge[];
   imports: string[];
   importBindings?: ImportBinding[];
+  reExports?: string[];
   referencedIdentifiers?: string[];
   tableHints?: string[];
+  symbolTableHints?: Record<string, string[]>;
   patternTags?: string[];
 }
 

@@ -1,4 +1,5 @@
 import { posix as pathPosix } from 'node:path';
+import ts from 'typescript';
 import type {
   AstExtractionResult,
   CodeEdge,
@@ -26,6 +27,32 @@ const CONTROL_FLOW_KEYWORDS = new Set([
   'require',
 ]);
 
+const HTTP_VERBS = new Set(['get', 'post', 'put', 'patch', 'delete', 'route', 'all']);
+const NEST_ROUTE_DECORATORS = new Map<string, string>([
+  ['Get', 'GET'],
+  ['Post', 'POST'],
+  ['Put', 'PUT'],
+  ['Patch', 'PATCH'],
+  ['Delete', 'DELETE'],
+  ['All', 'ALL'],
+  ['RequestMapping', 'REQUEST'],
+]);
+
+interface ExtractionState {
+  normalizedPath: string;
+  fileNodeId: string;
+  sourceFile: ts.SourceFile;
+  symbols: SymbolNode[];
+  seenSymbolIds: Set<string>;
+  edges: CodeEdge[];
+  edgeKeys: Set<string>;
+  imports: string[];
+  importBindings: ImportBinding[];
+  reExports: Set<string>;
+  fileTableHints: Set<string>;
+  symbolTableHints: Map<string, Set<string>>;
+}
+
 export class TypeScriptLanguageExtractor implements ILanguageExtractor {
   readonly id = 'typescript-javascript';
 
@@ -37,271 +64,35 @@ export class TypeScriptLanguageExtractor implements ILanguageExtractor {
 
   async extract(filePath: string, content: string): Promise<AstExtractionResult> {
     const normalizedPath = filePath.replace(/\\/g, '/');
-    const symbols: SymbolNode[] = [];
-    const edges: CodeEdge[] = [];
-    const imports: string[] = [];
-    const importBindings: ImportBinding[] = [];
-    const fileNodeId = `${normalizedPath}::__module__`;
+    const sourceFile = ts.createSourceFile(
+      normalizedPath,
+      content,
+      ts.ScriptTarget.Latest,
+      true,
+      resolveScriptKind(normalizedPath),
+    );
 
-    const masked = maskCommentsAndStrings(content);
-    const lines = content.split(/\r?\n/);
-    const maskedLines = masked.split(/\r?\n/);
-
-    // 1. Extract static ESM imports + bindings (supports multi-line imports)
-    const importRegex = /\bimport\s+(type\s+)?([\s\S]*?)['"]([^'"]+)['"]/g;
-    let importMatch: RegExpExecArray | null;
-    while ((importMatch = importRegex.exec(content)) !== null) {
-      const isTypeOnly = Boolean(importMatch[1]);
-      const clause = (importMatch[2] ?? '').trim();
-      const spec = importMatch[3];
-      if (!spec) continue;
-      // Verify match starts outside a comment by checking masked text at match index
-      if (masked[importMatch.index] !== 'i') continue;
-
-      imports.push(spec);
-      importBindings.push({
-        specifier: spec,
-        importedNames: parseImportClause(clause),
-        isTypeOnly,
-      });
-      edges.push({
-        sourceId: fileNodeId,
-        targetId: resolveImportTarget(normalizedPath, spec),
-        edgeType: 'IMPORTS',
-        weight: 1,
-      });
-    }
-
-    // 2. Line-by-line brace-depth-aware declaration & call extraction
-    let braceDepth = 0;
-    let activeClass: { name: string; depth: number; exported: boolean; id: string } | null = null;
-    let activeScopeId: string = fileNodeId;
-    let activeScopeDepth = 0;
-    const seenSymbolIds = new Set<string>();
-
-    const pushSymbol = (
-      name: string,
-      kind: SymbolKind,
-      signature: string,
-      startLine: number,
-      endLine: number,
-      exported: boolean,
-    ): SymbolNode => {
-      const id = `${normalizedPath}::${name}`;
-      const sym: SymbolNode = {
-        id,
-        filePath: normalizedPath,
-        name,
-        kind,
-        signature: signature.slice(0, 240),
-        startLine,
-        endLine: Math.max(startLine, endLine),
-        exported,
-      };
-      if (!seenSymbolIds.has(id)) {
-        seenSymbolIds.add(id);
-        symbols.push(sym);
-      }
-      return sym;
+    const state: ExtractionState = {
+      normalizedPath,
+      fileNodeId: `${normalizedPath}::__module__`,
+      sourceFile,
+      symbols: [],
+      seenSymbolIds: new Set<string>(),
+      edges: [],
+      edgeKeys: new Set<string>(),
+      imports: [],
+      importBindings: [],
+      reExports: new Set<string>(),
+      fileTableHints: new Set<string>(),
+      symbolTableHints: new Map<string, Set<string>>(),
     };
 
-    for (let i = 0; i < lines.length; i++) {
-      const rawLine = lines[i] ?? '';
-      const maskedLine = maskedLines[i] ?? '';
-      const trimmed = rawLine.trim();
-      const maskedTrimmed = maskedLine.trim();
-      const lineNum = i + 1;
+    visitTopLevelStatements(sourceFile, state);
 
-      if (!maskedTrimmed) {
-        continue;
-      }
-
-      const depthBefore = braceDepth;
-      const opens = countChar(maskedLine, '{');
-      const closes = countChar(maskedLine, '}');
-      const depthAfter = Math.max(0, depthBefore + opens - closes);
-
-      // Exit active scope if brace closed
-      if (activeClass && depthBefore <= activeClass.depth && i > 0 && closes > 0 && depthAfter <= activeClass.depth) {
-        // Class closes at end of this line if depth dropped back
-      }
-
-      if (depthBefore === 0) {
-        const fnMatch =
-          /^(export\s+(?:default\s+)?)?(async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\(([^)]*)\)(?:\s*:\s*([^={]+))?/.exec(
-            trimmed,
-          );
-        if (fnMatch?.[3]) {
-          const name = fnMatch[3];
-          const exported = Boolean(fnMatch[1]);
-          const params = fnMatch[4]?.trim() ?? '';
-          const ret = fnMatch[5]?.trim() ? `: ${fnMatch[5].trim()}` : '';
-          const isComponent = normalizedPath.endsWith('.tsx') && /^[A-Z]/.test(name);
-          const endLine = findBlockEndLine(maskedLines, i);
-          const sym = pushSymbol(
-            name,
-            isComponent ? 'component' : 'function',
-            `function ${name}(${params})${ret}`,
-            lineNum,
-            endLine,
-            exported,
-          );
-          if (opens > closes) {
-            activeScopeId = sym.id;
-            activeScopeDepth = depthBefore;
-          }
-          extractCallsFromLine(rawLine, maskedLine, sym.id, fileNodeId, lineNum, pushSymbol, edges);
-          braceDepth = depthAfter;
-          continue;
-        }
-
-        const classMatch =
-          /^(export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)(?:[^{]*?\bimplements\s+([^{]+))?/.exec(
-            trimmed,
-          );
-        if (classMatch?.[2]) {
-          const className = classMatch[2];
-          const exported = Boolean(classMatch[1]);
-          const endLine = findBlockEndLine(maskedLines, i);
-          const sym = pushSymbol(
-            className,
-            'class',
-            `class ${className}`,
-            lineNum,
-            endLine,
-            exported,
-          );
-
-          if (classMatch[3]) {
-            for (const iface of classMatch[3].split(',')) {
-              const target = iface.trim().split(/[\s<]/)[0];
-              if (target) {
-                edges.push({
-                  sourceId: sym.id,
-                  targetId: target,
-                  edgeType: 'IMPLEMENTS',
-                  weight: 1,
-                });
-              }
-            }
-          }
-
-          if (opens > closes) {
-            activeClass = { name: className, depth: depthBefore, exported, id: sym.id };
-            activeScopeId = sym.id;
-            activeScopeDepth = depthBefore;
-          }
-          braceDepth = depthAfter;
-          continue;
-        }
-
-        const ifaceMatch = /^(export\s+)?interface\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(trimmed);
-        if (ifaceMatch?.[2]) {
-          const endLine = findBlockEndLine(maskedLines, i);
-          pushSymbol(
-            ifaceMatch[2],
-            'interface',
-            `interface ${ifaceMatch[2]}`,
-            lineNum,
-            endLine,
-            Boolean(ifaceMatch[1]),
-          );
-          braceDepth = depthAfter;
-          continue;
-        }
-
-        const typeMatch = /^(export\s+)?type\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=/.exec(trimmed);
-        if (typeMatch?.[2]) {
-          pushSymbol(
-            typeMatch[2],
-            'type',
-            `type ${typeMatch[2]}`,
-            lineNum,
-            lineNum,
-            Boolean(typeMatch[1]),
-          );
-          braceDepth = depthAfter;
-          continue;
-        }
-
-        const arrowVarMatch =
-          /^(export\s+)?const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s+)?\(([^)]*)\)(?:\s*:\s*[^=]+)?\s*=>/.exec(
-            trimmed,
-          );
-        if (arrowVarMatch?.[2]) {
-          const varName = arrowVarMatch[2];
-          const exported = Boolean(arrowVarMatch[1]);
-          const params = arrowVarMatch[3]?.trim() ?? '';
-          const kind: SymbolKind =
-            normalizedPath.endsWith('.tsx') && /^[A-Z]/.test(varName) ? 'component' : 'function';
-          const endLine = opens > closes ? findBlockEndLine(maskedLines, i) : lineNum;
-          const sym = pushSymbol(
-            varName,
-            kind,
-            `const ${varName} = (${params}) => ...`,
-            lineNum,
-            endLine,
-            exported,
-          );
-          if (opens > closes) {
-            activeScopeId = sym.id;
-            activeScopeDepth = depthBefore;
-          }
-          extractCallsFromLine(rawLine, maskedLine, sym.id, fileNodeId, lineNum, pushSymbol, edges);
-          braceDepth = depthAfter;
-          continue;
-        }
-
-        const exportConstMatch = /^export\s+const\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/.exec(trimmed);
-        if (exportConstMatch?.[1]) {
-          pushSymbol(
-            exportConstMatch[1],
-            'variable',
-            `export const ${exportConstMatch[1]}`,
-            lineNum,
-            lineNum,
-            true,
-          );
-        }
-      } else if (activeClass && depthBefore === activeClass.depth + 1) {
-        const methodMatch =
-          /^(?:(?:public|private|protected|static|readonly|async|override)\s+)*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\(([^)]*)\)(?:\s*:\s*([^={]+))?\s*\{/.exec(
-            trimmed,
-          );
-        if (
-          methodMatch?.[1] &&
-          methodMatch[1] !== 'constructor' &&
-          !CONTROL_FLOW_KEYWORDS.has(methodMatch[1])
-        ) {
-          const methodName = `${activeClass.name}.${methodMatch[1]}`;
-          const params = methodMatch[2]?.trim() ?? '';
-          const ret = methodMatch[3]?.trim() ? `: ${methodMatch[3].trim()}` : '';
-          const endLine = findBlockEndLine(maskedLines, i);
-          const sym = pushSymbol(
-            methodName,
-            'method',
-            `${methodName}(${params})${ret}`,
-            lineNum,
-            endLine,
-            activeClass.exported && !trimmed.startsWith('private '),
-          );
-          activeScopeId = sym.id;
-          activeScopeDepth = depthBefore;
-          braceDepth = depthAfter;
-          continue;
-        }
-      }
-
-      const callerId = depthBefore > activeScopeDepth ? activeScopeId : fileNodeId;
-      extractCallsFromLine(rawLine, maskedLine, callerId, fileNodeId, lineNum, pushSymbol, edges);
-
-      braceDepth = depthAfter;
-      if (activeClass && braceDepth <= activeClass.depth) {
-        activeClass = null;
-      }
-      if (braceDepth <= activeScopeDepth) {
-        activeScopeId = fileNodeId;
-        activeScopeDepth = 0;
+    const symbolTableHintsRecord: Record<string, string[]> = {};
+    for (const [symId, hints] of state.symbolTableHints) {
+      if (hints.size > 0) {
+        symbolTableHintsRecord[symId] = [...hints];
       }
     }
 
@@ -315,82 +106,656 @@ export class TypeScriptLanguageExtractor implements ILanguageExtractor {
 
     return {
       language,
-      roleTag: inferRoleTag(normalizedPath, content, symbols),
-      symbols,
-      edges,
-      imports,
-      importBindings,
-      tableHints: extractTableHints(content),
-      patternTags: detectTsPatternTags(normalizedPath, content, imports, masked),
+      roleTag: inferRoleTag(normalizedPath, content, state.symbols),
+      symbols: state.symbols,
+      edges: state.edges,
+      imports: state.imports,
+      importBindings: state.importBindings,
+      reExports: [...state.reExports],
+      tableHints: [...state.fileTableHints],
+      symbolTableHints: symbolTableHintsRecord,
+      patternTags: detectTsPatternTags(normalizedPath, content, state.imports),
     };
   }
 }
 
-function parseImportClause(clause: string): string[] {
-  const names: string[] = [];
-  if (!clause) return names;
-  const withoutFrom = clause.replace(/\bfrom\s*$/, '').trim();
-  if (!withoutFrom) return names;
+function resolveScriptKind(filePath: string): ts.ScriptKind {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith('.tsx')) return ts.ScriptKind.TSX;
+  if (lower.endsWith('.jsx')) return ts.ScriptKind.JSX;
+  if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
+    return ts.ScriptKind.JS;
+  }
+  return ts.ScriptKind.TS;
+}
 
-  const namedMatch = /\{([\s\S]*?)\}/.exec(withoutFrom);
-  if (namedMatch?.[1]) {
-    for (const part of namedMatch[1].split(',')) {
-      const cleaned = part.replace(/^\s*type\s+/, '').trim();
-      if (!cleaned) continue;
-      const aliasParts = cleaned.split(/\s+as\s+/);
-      const localName = (aliasParts[1] ?? aliasParts[0])?.trim();
-      if (localName) names.push(localName);
-      if (aliasParts[0]?.trim() && aliasParts[1]?.trim()) {
-        names.push(aliasParts[0].trim());
+function getLineSpan(sf: ts.SourceFile, node: ts.Node): { startLine: number; endLine: number } {
+  const start = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+  const end = sf.getLineAndCharacterOfPosition(node.getEnd()).line + 1;
+  return { startLine: start, endLine: Math.max(start, end) };
+}
+
+function pushSymbol(
+  state: ExtractionState,
+  name: string,
+  kind: SymbolKind,
+  signature: string,
+  startLine: number,
+  endLine: number,
+  exported: boolean,
+): SymbolNode {
+  const id = `${state.normalizedPath}::${name}`;
+  const sym: SymbolNode = {
+    id,
+    filePath: state.normalizedPath,
+    name,
+    kind,
+    signature: signature.replace(/\s+/g, ' ').trim().slice(0, 240),
+    startLine,
+    endLine: Math.max(startLine, endLine),
+    exported,
+  };
+  if (!state.seenSymbolIds.has(id)) {
+    state.seenSymbolIds.add(id);
+    state.symbols.push(sym);
+  }
+  return sym;
+}
+
+function pushEdge(state: ExtractionState, edge: CodeEdge): void {
+  const key = `${edge.sourceId}::${edge.edgeType}::${edge.targetId}`;
+  if (state.edgeKeys.has(key)) return;
+  state.edgeKeys.add(key);
+  state.edges.push(edge);
+}
+
+function addTableHint(state: ExtractionState, callerId: string, rawTable: string): void {
+  const clean = rawTable.replace(/[`"[\]]/g, '').trim();
+  if (!clean || clean.length <= 1 || /^(select|where|values|set|dual)$/i.test(clean)) return;
+  state.fileTableHints.add(clean);
+  if (callerId && callerId !== state.fileNodeId) {
+    const list = state.symbolTableHints.get(callerId) ?? new Set<string>();
+    list.add(clean);
+    state.symbolTableHints.set(callerId, list);
+  }
+}
+
+function hasExportModifier(node: ts.Node): boolean {
+  if (!ts.canHaveModifiers(node)) return false;
+  return Boolean(
+    ts.getModifiers(node)?.some(
+      (m) => m.kind === ts.SyntaxKind.ExportKeyword || m.kind === ts.SyntaxKind.DefaultKeyword,
+    ),
+  );
+}
+
+function visitTopLevelStatements(sf: ts.SourceFile, state: ExtractionState): void {
+  for (const stmt of sf.statements) {
+    if (ts.isImportDeclaration(stmt)) {
+      handleImportDeclaration(stmt, state);
+      continue;
+    }
+
+    if (ts.isExportDeclaration(stmt)) {
+      handleExportDeclaration(stmt, state);
+      continue;
+    }
+
+    if (ts.isFunctionDeclaration(stmt)) {
+      handleFunctionDeclaration(stmt, state);
+      continue;
+    }
+
+    if (ts.isClassDeclaration(stmt)) {
+      handleClassDeclaration(stmt, state);
+      continue;
+    }
+
+    if (ts.isInterfaceDeclaration(stmt)) {
+      const { startLine, endLine } = getLineSpan(sf, stmt);
+      pushSymbol(
+        state,
+        stmt.name.text,
+        'interface',
+        `interface ${stmt.name.text}`,
+        startLine,
+        endLine,
+        hasExportModifier(stmt),
+      );
+      continue;
+    }
+
+    if (ts.isTypeAliasDeclaration(stmt)) {
+      const { startLine, endLine } = getLineSpan(sf, stmt);
+      pushSymbol(
+        state,
+        stmt.name.text,
+        'type',
+        `type ${stmt.name.text}`,
+        startLine,
+        endLine,
+        hasExportModifier(stmt),
+      );
+      continue;
+    }
+
+    if (ts.isEnumDeclaration(stmt)) {
+      const { startLine, endLine } = getLineSpan(sf, stmt);
+      pushSymbol(
+        state,
+        stmt.name.text,
+        'type',
+        `enum ${stmt.name.text}`,
+        startLine,
+        endLine,
+        hasExportModifier(stmt),
+      );
+      continue;
+    }
+
+    if (ts.isVariableStatement(stmt)) {
+      handleVariableStatement(stmt, state);
+      continue;
+    }
+
+    scanBodyExpressions(stmt, state.fileNodeId, state);
+  }
+}
+
+function handleImportDeclaration(stmt: ts.ImportDeclaration, state: ExtractionState): void {
+  if (!ts.isStringLiteral(stmt.moduleSpecifier)) return;
+  const specifier = stmt.moduleSpecifier.text;
+  const clause = stmt.importClause;
+  const isTypeOnly = Boolean(clause?.isTypeOnly);
+  const importedNames: string[] = [];
+
+  if (clause?.name) {
+    importedNames.push(clause.name.text);
+  }
+  if (clause?.namedBindings) {
+    if (ts.isNamespaceImport(clause.namedBindings)) {
+      importedNames.push(`* as ${clause.namedBindings.name.text}`);
+    } else if (ts.isNamedImports(clause.namedBindings)) {
+      for (const el of clause.namedBindings.elements) {
+        importedNames.push(el.name.text);
+        if (el.propertyName) {
+          importedNames.push(el.propertyName.text);
+        }
       }
     }
   }
 
-  const nsMatch = /\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(withoutFrom);
-  if (nsMatch?.[1]) {
-    names.push(`* as ${nsMatch[1]}`);
-  }
-
-  const defaultCandidate = withoutFrom
-    .replace(/\{[\s\S]*?\}/g, '')
-    .replace(/\*\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*/g, '')
-    .replace(/,/g, '')
-    .trim();
-  if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(defaultCandidate)) {
-    names.push(defaultCandidate);
-  }
-
-  return names;
+  state.imports.push(specifier);
+  state.importBindings.push({ specifier, importedNames, isTypeOnly });
+  pushEdge(state, {
+    sourceId: state.fileNodeId,
+    targetId: resolveImportTarget(state.normalizedPath, specifier),
+    edgeType: 'IMPORTS',
+    weight: 1,
+  });
 }
 
-function extractTableHints(content: string): string[] {
-  const hints = new Set<string>();
+function handleExportDeclaration(stmt: ts.ExportDeclaration, state: ExtractionState): void {
+  if (!stmt.moduleSpecifier || !ts.isStringLiteral(stmt.moduleSpecifier)) return;
+  const specifier = stmt.moduleSpecifier.text;
+  const importedNames: string[] = [];
 
-  const sqlTableRegex = /\b(?:FROM|INTO|UPDATE)\s+[`"]?([a-zA-Z_][a-zA-Z0-9_]*)[`"]?/gi;
+  if (!stmt.exportClause) {
+    state.reExports.add(specifier);
+  } else if (ts.isNamespaceExport(stmt.exportClause)) {
+    importedNames.push(`* as ${stmt.exportClause.name.text}`);
+    state.reExports.add(specifier);
+  } else if (ts.isNamedExports(stmt.exportClause)) {
+    for (const el of stmt.exportClause.elements) {
+      importedNames.push(el.name.text);
+      if (el.propertyName) {
+        importedNames.push(el.propertyName.text);
+      }
+    }
+    state.reExports.add(specifier);
+  }
+
+  state.imports.push(specifier);
+  state.importBindings.push({
+    specifier,
+    importedNames,
+    isTypeOnly: stmt.isTypeOnly,
+  });
+  pushEdge(state, {
+    sourceId: state.fileNodeId,
+    targetId: resolveImportTarget(state.normalizedPath, specifier),
+    edgeType: 'IMPORTS',
+    weight: 1,
+  });
+}
+
+function formatSignatureParams(params: ts.NodeArray<ts.ParameterDeclaration>, sf: ts.SourceFile): string {
+  return params
+    .map((p) => p.getText(sf).replace(/\s+/g, ' ').trim())
+    .join(', ');
+}
+
+function handleFunctionDeclaration(stmt: ts.FunctionDeclaration, state: ExtractionState): void {
+  const sf = state.sourceFile;
+  const exported = hasExportModifier(stmt);
+  const name = stmt.name?.text ?? (exported ? 'defaultExport' : '');
+  if (!name) {
+    if (stmt.body) scanBodyExpressions(stmt.body, state.fileNodeId, state);
+    return;
+  }
+
+  const { startLine, endLine } = getLineSpan(sf, stmt);
+  const paramsText = formatSignatureParams(stmt.parameters, sf);
+  const retText = stmt.type ? `: ${stmt.type.getText(sf)}` : '';
+  const isComponent = state.normalizedPath.endsWith('.tsx') && /^[A-Z]/.test(name);
+  const sym = pushSymbol(
+    state,
+    name,
+    isComponent ? 'component' : 'function',
+    `function ${name}(${paramsText})${retText}`,
+    startLine,
+    endLine,
+    exported,
+  );
+
+  if (stmt.body) {
+    scanBodyExpressions(stmt.body, sym.id, state);
+  }
+}
+
+function handleClassDeclaration(stmt: ts.ClassDeclaration, state: ExtractionState): void {
+  const sf = state.sourceFile;
+  const className = stmt.name?.text;
+  if (!className) return;
+
+  const exported = hasExportModifier(stmt);
+  const { startLine, endLine } = getLineSpan(sf, stmt);
+  const sym = pushSymbol(state, className, 'class', `class ${className}`, startLine, endLine, exported);
+
+  if (stmt.heritageClauses) {
+    for (const clause of stmt.heritageClauses) {
+      if (clause.token !== ts.SyntaxKind.ImplementsKeyword) continue;
+      for (const expr of clause.types) {
+        const ifaceName = expr.expression.getText(sf).split('.').pop();
+        if (ifaceName) {
+          pushEdge(state, {
+            sourceId: sym.id,
+            targetId: ifaceName,
+            edgeType: 'IMPLEMENTS',
+            weight: 1,
+          });
+        }
+      }
+    }
+  }
+
+  const classPrefix = extractNestControllerPrefix(stmt, sf);
+  const classGuards = extractNestSecurityGuards(stmt, sf);
+
+  for (const member of stmt.members) {
+    if (ts.isConstructorDeclaration(member)) {
+      if (member.body) scanBodyExpressions(member.body, sym.id, state);
+      continue;
+    }
+
+    if (ts.isMethodDeclaration(member)) {
+      const methodRawName = member.name.getText(sf);
+      if (!methodRawName || CONTROL_FLOW_KEYWORDS.has(methodRawName)) continue;
+
+      const memberSpan = getLineSpan(sf, member);
+      const isPrivate = Boolean(
+        ts.getModifiers(member)?.some((m) => m.kind === ts.SyntaxKind.PrivateKeyword),
+      );
+      const fullMethodName = `${className}.${methodRawName}`;
+      const paramsText = formatSignatureParams(member.parameters, sf);
+      const retText = member.type ? `: ${member.type.getText(sf)}` : '';
+      const memberGuards = [...classGuards, ...extractNestSecurityGuards(member, sf)];
+      const guardSuffix = memberGuards.length > 0 ? ` [guards: ${memberGuards.join(', ')}]` : '';
+      const methodSym = pushSymbol(
+        state,
+        fullMethodName,
+        'method',
+        `${fullMethodName}(${paramsText})${retText}${guardSuffix}`,
+        memberSpan.startLine,
+        memberSpan.endLine,
+        exported && !isPrivate,
+      );
+
+      registerNestMethodRoutes(
+        member,
+        methodSym.id,
+        classPrefix,
+        memberGuards,
+        memberSpan.startLine,
+        state,
+      );
+
+      if (member.body) {
+        scanBodyExpressions(member.body, methodSym.id, state);
+      }
+      continue;
+    }
+
+    if (ts.isPropertyDeclaration(member) && member.initializer) {
+      scanBodyExpressions(member.initializer, sym.id, state);
+    }
+  }
+}
+
+function handleVariableStatement(stmt: ts.VariableStatement, state: ExtractionState): void {
+  const sf = state.sourceFile;
+  const exported = hasExportModifier(stmt);
+
+  for (const decl of stmt.declarationList.declarations) {
+    if (!ts.isIdentifier(decl.name)) {
+      if (decl.initializer) scanBodyExpressions(decl.initializer, state.fileNodeId, state);
+      continue;
+    }
+
+    const varName = decl.name.text;
+    const init = decl.initializer;
+    const { startLine, endLine } = getLineSpan(sf, stmt);
+
+    if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) {
+      const paramsText = formatSignatureParams(init.parameters, sf);
+      const retText = init.type ? `: ${init.type.getText(sf)}` : '';
+      const isComponent =
+        (state.normalizedPath.endsWith('.tsx') || state.normalizedPath.endsWith('.jsx')) &&
+        /^[A-Z]/.test(varName);
+      const sym = pushSymbol(
+        state,
+        varName,
+        isComponent ? 'component' : 'function',
+        `const ${varName} = (${paramsText})${retText} => ...`,
+        startLine,
+        endLine,
+        exported,
+      );
+      scanBodyExpressions(init.body, sym.id, state);
+      continue;
+    }
+
+    if (init && isDrizzleTableCall(init, sf)) {
+      const sym = pushSymbol(
+        state,
+        varName,
+        'variable',
+        `const ${varName} = ${init.expression.getText(sf)}(...)`,
+        startLine,
+        endLine,
+        exported,
+      );
+      const tableLiteral = init.arguments[0];
+      if (tableLiteral && ts.isStringLiteralLike(tableLiteral)) {
+        addTableHint(state, sym.id, tableLiteral.text);
+      }
+      continue;
+    }
+
+    if (exported) {
+      const sym = pushSymbol(
+        state,
+        varName,
+        'variable',
+        `export const ${varName}`,
+        startLine,
+        endLine,
+        true,
+      );
+      if (init) scanBodyExpressions(init, sym.id, state);
+    } else if (init) {
+      scanBodyExpressions(init, state.fileNodeId, state);
+    }
+  }
+}
+
+function isDrizzleTableCall(node: ts.Expression, sf: ts.SourceFile): node is ts.CallExpression {
+  if (!ts.isCallExpression(node)) return false;
+  const exprText = node.expression.getText(sf);
+  return exprText === 'sqliteTable' || exprText === 'pgTable' || exprText === 'mysqlTable';
+}
+
+function extractNestControllerPrefix(cls: ts.ClassDeclaration, sf: ts.SourceFile): string {
+  const decorators = ts.canHaveDecorators(cls) ? ts.getDecorators(cls) : undefined;
+  if (!decorators) return '';
+
+  for (const dec of decorators) {
+    if (!ts.isCallExpression(dec.expression)) continue;
+    const decName = dec.expression.expression.getText(sf).split('.').pop();
+    if (decName !== 'Controller') continue;
+    const firstArg = dec.expression.arguments[0];
+    if (firstArg && ts.isStringLiteralLike(firstArg)) {
+      return firstArg.text;
+    }
+  }
+  return '';
+}
+
+function extractNestSecurityGuards(node: ts.Node, sf: ts.SourceFile): string[] {
+  const decorators = ts.canHaveDecorators(node) ? ts.getDecorators(node) : undefined;
+  if (!decorators) return [];
+  const guards: string[] = [];
+  for (const dec of decorators) {
+    const text = dec.getText(sf).trim();
+    if (/@(?:UseGuards|Roles|Public|Permissions|Auth|Transactional)\b/.test(text)) {
+      guards.push(text.replace(/\s+/g, ' ').slice(0, 60));
+    }
+  }
+  return guards;
+}
+
+function registerNestMethodRoutes(
+  method: ts.MethodDeclaration,
+  methodSymbolId: string,
+  classPrefix: string,
+  guards: string[],
+  startLine: number,
+  state: ExtractionState,
+): void {
+  const sf = state.sourceFile;
+  const decorators = ts.canHaveDecorators(method) ? ts.getDecorators(method) : undefined;
+  if (!decorators) return;
+
+  for (const dec of decorators) {
+    if (!ts.isCallExpression(dec.expression)) continue;
+    const decName = dec.expression.expression.getText(sf).split('.').pop() ?? '';
+    const verb = NEST_ROUTE_DECORATORS.get(decName);
+    if (!verb) continue;
+
+    const firstArg = dec.expression.arguments[0];
+    const subPaths = extractDecoratorPathStrings(firstArg);
+    const effectivePaths = subPaths.length > 0 ? subPaths : [''];
+    const guardText = guards.length > 0 ? ` [guards: ${guards.join(', ')}]` : '';
+
+    for (const subPath of effectivePaths) {
+      if (!subPath && !classPrefix) continue;
+      const joined = joinRoutePaths(classPrefix, subPath);
+      const routeName = `${verb} ${joined}`;
+      pushSymbol(state, routeName, 'route', `${routeName}${guardText}`, startLine, startLine, true);
+      pushEdge(state, {
+        sourceId: methodSymbolId,
+        targetId: `route::${routeName}`,
+        edgeType: 'EXPOSES_ROUTE',
+        weight: 1,
+      });
+    }
+  }
+}
+
+function extractDecoratorPathStrings(arg: ts.Expression | undefined): string[] {
+  if (!arg) return [];
+  if (ts.isStringLiteralLike(arg)) return [arg.text];
+  if (ts.isArrayLiteralExpression(arg)) {
+    return arg.elements
+      .filter((el): el is ts.StringLiteralLike => ts.isStringLiteralLike(el))
+      .map((el) => el.text);
+  }
+  return [];
+}
+
+function scanBodyExpressions(root: ts.Node, callerId: string, state: ExtractionState): void {
+  const sf = state.sourceFile;
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isStringLiteralLike(node)) {
+      extractSqlTableHintsFromLiteral(node.text, callerId, state);
+    }
+
+    if (ts.isTemplateExpression(node)) {
+      const combinedText = [node.head.text, ...node.templateSpans.map((s) => s.literal.text)].join(' ');
+      extractSqlTableHintsFromLiteral(combinedText, callerId, state);
+    }
+
+    if (ts.isCallExpression(node)) {
+      handleCallExpression(node, callerId, sf, state);
+    }
+
+    // Do not cross into nested function declarations that already have their own top-level symbol
+    ts.forEachChild(node, visit);
+  };
+
+  visit(root);
+}
+
+function extractSqlTableHintsFromLiteral(text: string, callerId: string, state: ExtractionState): void {
+  const sqlRegex = /\b(?:FROM|INTO|UPDATE|JOIN)\s+(?:[`"\w]+\.)?[`"]?([a-zA-Z_][a-zA-Z0-9_]*)[`"]?/gi;
   let match: RegExpExecArray | null;
-  while ((match = sqlTableRegex.exec(content)) !== null) {
-    if (match[1]) hints.add(match[1]);
+  while ((match = sqlRegex.exec(text)) !== null) {
+    if (match[1]) addTableHint(state, callerId, match[1]);
   }
-
-  const prismaRegex = /\bprisma\.([a-zA-Z_][a-zA-Z0-9_]*)\./g;
-  while ((match = prismaRegex.exec(content)) !== null) {
-    if (match[1]) hints.add(match[1]);
-  }
-
-  const drizzleTableRegex = /sqliteTable\s*\(\s*['"]([a-zA-Z_][a-zA-Z0-9_]*)['"]/g;
-  while ((match = drizzleTableRegex.exec(content)) !== null) {
-    if (match[1]) hints.add(match[1]);
-  }
-
-  return [...hints];
 }
 
-function detectTsPatternTags(
-  filePath: string,
-  content: string,
-  imports: string[],
-  masked: string,
-): string[] {
+function handleCallExpression(
+  node: ts.CallExpression,
+  callerId: string,
+  sf: ts.SourceFile,
+  state: ExtractionState,
+): void {
+  const calleeText = node.expression.getText(sf).trim();
+  const { startLine } = getLineSpan(sf, node);
+
+  // Prisma access: prisma.<model>.<op>(...)
+  const prismaMatch = /\bprisma\.([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z_]+$/.exec(calleeText);
+  if (prismaMatch?.[1]) {
+    addTableHint(state, callerId, prismaMatch[1]);
+  }
+
+  // Drizzle query builder: db.from(tableVar) / db.insert(tableVar) / db.update(tableVar)
+  if (ts.isPropertyAccessExpression(node.expression)) {
+    const propName = node.expression.name.text;
+    if (
+      (propName === 'from' || propName === 'insert' || propName === 'update' || propName === 'delete') &&
+      node.arguments[0] &&
+      ts.isIdentifier(node.arguments[0])
+    ) {
+      addTableHint(state, callerId, node.arguments[0].text);
+    }
+
+    // Express/Fastify/Hono routes: app.get('/orders', handler)
+    const lowerProp = propName.toLowerCase();
+    if (HTTP_VERBS.has(lowerProp) && lowerProp !== 'all') {
+      if (lowerProp === 'route' && node.arguments[0] && ts.isObjectLiteralExpression(node.arguments[0])) {
+        registerObjectRouteOption(node.arguments[0], callerId, startLine, sf, state);
+      } else if (node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
+        const routePath = node.arguments[0].text;
+        const routeName = `${lowerProp.toUpperCase()} ${routePath}`;
+        const middleArgs = node.arguments.slice(1, -1).map((a) => a.getText(sf).trim());
+        const guardText =
+          middleArgs.length > 0 ? ` [guards: ${middleArgs.slice(0, 3).join(', ')}]` : '';
+        pushSymbol(state, routeName, 'route', `${routeName}${guardText}`, startLine, startLine, true);
+        pushEdge(state, {
+          sourceId: callerId || state.fileNodeId,
+          targetId: `route::${routeName}`,
+          edgeType: 'EXPOSES_ROUTE',
+          weight: 1,
+        });
+
+        // Capture route handler callback references (`app.post('/orders', createOrder)`)
+        for (let i = 1; i < node.arguments.length; i++) {
+          const arg = node.arguments[i];
+          if (arg && ts.isIdentifier(arg) && !CONTROL_FLOW_KEYWORDS.has(arg.text)) {
+            pushEdge(state, {
+              sourceId: callerId || state.fileNodeId,
+              targetId: arg.text,
+              edgeType: 'CALLS',
+              weight: 0.9,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // Record general CALLS edge
+  const normalizedCallee = calleeText.startsWith('this.') ? calleeText.slice(5) : calleeText;
+  const bareName = normalizedCallee.split('.').pop() ?? normalizedCallee;
+  if (
+    normalizedCallee &&
+    !/\s/.test(normalizedCallee) &&
+    !CONTROL_FLOW_KEYWORDS.has(normalizedCallee) &&
+    !CONTROL_FLOW_KEYWORDS.has(bareName)
+  ) {
+    pushEdge(state, {
+      sourceId: callerId || state.fileNodeId,
+      targetId: normalizedCallee,
+      edgeType: 'CALLS',
+      weight: 0.8,
+    });
+  }
+}
+
+function registerObjectRouteOption(
+  obj: ts.ObjectLiteralExpression,
+  callerId: string,
+  startLine: number,
+  sf: ts.SourceFile,
+  state: ExtractionState,
+): void {
+  let method = '';
+  let url = '';
+  let handlerName = '';
+
+  for (const prop of obj.properties) {
+    if (!ts.isPropertyAssignment(prop)) continue;
+    const key = prop.name.getText(sf).replace(/['"]/g, '');
+    if (key === 'method' && ts.isStringLiteralLike(prop.initializer)) {
+      method = prop.initializer.text.toUpperCase();
+    } else if ((key === 'url' || key === 'path') && ts.isStringLiteralLike(prop.initializer)) {
+      url = prop.initializer.text;
+    } else if (key === 'handler' && ts.isIdentifier(prop.initializer)) {
+      handlerName = prop.initializer.text;
+    }
+  }
+
+  if (!method || !url) return;
+  const routeName = `${method} ${url}`;
+  pushSymbol(state, routeName, 'route', routeName, startLine, startLine, true);
+  pushEdge(state, {
+    sourceId: callerId || state.fileNodeId,
+    targetId: `route::${routeName}`,
+    edgeType: 'EXPOSES_ROUTE',
+    weight: 1,
+  });
+  if (handlerName && !CONTROL_FLOW_KEYWORDS.has(handlerName)) {
+    pushEdge(state, {
+      sourceId: callerId || state.fileNodeId,
+      targetId: handlerName,
+      edgeType: 'CALLS',
+      weight: 0.9,
+    });
+  }
+}
+
+function joinRoutePaths(prefix: string, subPath: string): string {
+  const cleanPrefix = prefix.trim();
+  const cleanSub = subPath.trim();
+  if (!cleanPrefix) return cleanSub.startsWith('/') ? cleanSub : `/${cleanSub}`;
+  if (!cleanSub) return cleanPrefix.startsWith('/') ? cleanPrefix : `/${cleanPrefix}`;
+  const joined = `${cleanPrefix}/${cleanSub}`.replace(/\/+/g, '/');
+  return joined.startsWith('/') ? joined : `/${joined}`;
+}
+
+function detectTsPatternTags(filePath: string, content: string, imports: string[]): string[] {
   const tags = new Set<string>();
   const lower = filePath.toLowerCase();
   if (lower.includes('.test.') || lower.includes('.spec.')) {
@@ -399,7 +764,7 @@ function detectTsPatternTags(
 
   if (imports.some((i) => i === 'axios' || i.includes('/axios'))) {
     tags.add('http:axios');
-  } else if (/\bfetch\s*\(/.test(masked)) {
+  } else if (/\bfetch\s*\(/.test(content)) {
     tags.add('http:fetch');
   }
 
@@ -430,175 +795,10 @@ function detectTsPatternTags(
   return [...tags];
 }
 
-function extractCallsFromLine(
-  rawLine: string,
-  maskedLine: string,
-  callerId: string,
-  fileNodeId: string,
-  lineNum: number,
-  pushSymbol: (
-    name: string,
-    kind: SymbolKind,
-    signature: string,
-    startLine: number,
-    endLine: number,
-    exported: boolean,
-  ) => SymbolNode,
-  edges: CodeEdge[],
-): void {
-  // Route registrations: app.get('/orders', handlerFn)
-  const routeRegex =
-    /([A-Za-z_$][A-Za-z0-9_$.]*)\.(get|post|put|patch|delete|route)\s*\(\s*['"]([^'"]+)['"](?:\s*,\s*([A-Za-z_$][A-Za-z0-9_$]*))?/gi;
-  let routeMatch: RegExpExecArray | null;
-  while ((routeMatch = routeRegex.exec(rawLine)) !== null) {
-    const verb = routeMatch[2]?.toUpperCase();
-    const routePath = routeMatch[3];
-    const handlerName = routeMatch[4];
-    if (!verb || !routePath) continue;
-    const routeName = `${verb} ${routePath}`;
-    pushSymbol(routeName, 'route', routeName, lineNum, lineNum, true);
-    edges.push({
-      sourceId: callerId || fileNodeId,
-      targetId: `route::${routeName}`,
-      edgeType: 'EXPOSES_ROUTE',
-      weight: 1,
-    });
-    if (handlerName && !CONTROL_FLOW_KEYWORDS.has(handlerName)) {
-      edges.push({
-        sourceId: callerId || fileNodeId,
-        targetId: handlerName,
-        edgeType: 'CALLS',
-        weight: 0.9,
-      });
-    }
-  }
-
-  // General function/method call expressions from maskedLine (avoiding string/comment noise)
-  const callRegex = /\b((?:[A-Za-z_$][A-Za-z0-9_$]*\.)?[A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g;
-  let callMatch: RegExpExecArray | null;
-  while ((callMatch = callRegex.exec(maskedLine)) !== null) {
-    const rawCallee = callMatch[1];
-    if (!rawCallee) continue;
-    const callee = rawCallee.startsWith('this.') ? rawCallee.slice(5) : rawCallee;
-    const bareName = callee.split('.').pop() ?? callee;
-    if (CONTROL_FLOW_KEYWORDS.has(callee) || CONTROL_FLOW_KEYWORDS.has(bareName)) continue;
-    // Skip declaration headers themselves (`function foo(` / `class Foo`)
-    const before = maskedLine.slice(0, callMatch.index).trimEnd();
-    if (before.endsWith('function') || before.endsWith('function*') || before.endsWith('.')) continue;
-
-    edges.push({
-      sourceId: callerId || fileNodeId,
-      targetId: callee,
-      edgeType: 'CALLS',
-      weight: 0.8,
-    });
-  }
-}
-
-function maskCommentsAndStrings(input: string): string {
-  const out: string[] = [];
-  let i = 0;
-  let state: 'code' | 'line-comment' | 'block-comment' | 'single' | 'double' | 'template' = 'code';
-
-  while (i < input.length) {
-    const ch = input[i]!;
-    const next = input[i + 1] ?? '';
-
-    if (state === 'line-comment') {
-      if (ch === '\n') {
-        state = 'code';
-        out.push('\n');
-      } else {
-        out.push(' ');
-      }
-      i += 1;
-      continue;
-    }
-
-    if (state === 'block-comment') {
-      if (ch === '*' && next === '/') {
-        out.push('  ');
-        state = 'code';
-        i += 2;
-      } else {
-        out.push(ch === '\n' ? '\n' : ' ');
-        i += 1;
-      }
-      continue;
-    }
-
-    if (state === 'single' || state === 'double' || state === 'template') {
-      const quote = state === 'single' ? "'" : state === 'double' ? '"' : '`';
-      if (ch === '\\' && i + 1 < input.length) {
-        out.push(' ', next === '\n' ? '\n' : ' ');
-        i += 2;
-        continue;
-      }
-      if (ch === quote) {
-        state = 'code';
-      }
-      out.push(ch === '\n' ? '\n' : ' ');
-      i += 1;
-      continue;
-    }
-
-    if (ch === '/' && next === '/') {
-      state = 'line-comment';
-      out.push('  ');
-      i += 2;
-    } else if (ch === '/' && next === '*') {
-      state = 'block-comment';
-      out.push('  ');
-      i += 2;
-    } else if (ch === "'") {
-      state = 'single';
-      out.push(' ');
-      i += 1;
-    } else if (ch === '"') {
-      state = 'double';
-      out.push(' ');
-      i += 1;
-    } else if (ch === '`') {
-      state = 'template';
-      out.push(' ');
-      i += 1;
-    } else {
-      out.push(ch);
-      i += 1;
-    }
-  }
-
-  return out.join('');
-}
-
-function countChar(text: string, target: string): number {
-  let count = 0;
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === target) count += 1;
-  }
-  return count;
-}
-
-function findBlockEndLine(maskedLines: string[], startIndex: number): number {
-  let depth = 0;
-  let opened = false;
-  for (let idx = startIndex; idx < maskedLines.length; idx++) {
-    const line = maskedLines[idx] ?? '';
-    const opens = countChar(line, '{');
-    const closes = countChar(line, '}');
-    if (opens > 0) opened = true;
-    depth += opens - closes;
-    if (opened && depth <= 0) {
-      return idx + 1;
-    }
-  }
-  return startIndex + 1;
-}
-
 function resolveImportTarget(fromFile: string, specifier: string): string {
   if (!specifier.startsWith('.')) return specifier;
   const dir = pathPosix.dirname(fromFile);
-  return pathPosix.normalize(pathPosix.join(dir, specifier)).replace(/\.(js|jsx|mjs)$/, '');
+  return pathPosix.normalize(pathPosix.join(dir, specifier)).replace(/\.(js|jsx|mjs|cjs)$/, '');
 }
 
 function inferRoleTag(filePath: string, content: string, symbols: SymbolNode[]): string {

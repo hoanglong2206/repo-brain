@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { GoLanguageExtractor } from '../extractors/go-extractor.js';
 import { JavaSpringLanguageExtractor } from '../extractors/java-spring-extractor.js';
+import { PythonLanguageExtractor } from '../extractors/python-extractor.js';
 import { TypeScriptLanguageExtractor } from '../extractors/typescript-extractor.js';
 
 describe('Language Extractors', () => {
@@ -107,5 +109,183 @@ public interface OrderRepository extends JpaRepository<OrderEntity, Long> {}
     );
     expect(repoRes.roleTag).toBe('persistence');
     expect(repoRes.tableHints).toContain('OrderEntity');
+  });
+
+  it('extracts TS AST arrow functions, NestJS/object routes, re-exports, and symbol-scoped tableHints', async () => {
+    const extractor = new TypeScriptLanguageExtractor();
+    const res = await extractor.extract(
+      'src/orders/order-api.ts',
+      `import { OrderService } from './barrel.js';
+export * from './dto.js';
+export { helperFn } from './helpers.js';
+
+@Controller('/v2/orders')
+export class OrderController {
+  @Get('/summary')
+  async getSummary() {
+    const q = 'SELECT * FROM order_summary';
+    return q;
+  }
+}
+
+export const registerFastifyRoutes = async (
+  app: { route: (opts: unknown) => void },
+) => {
+  app.route({
+    method: 'DELETE',
+    url: '/v2/orders/:id',
+    handler: deleteOrderHandler,
+  });
+};
+`,
+    );
+
+    expect(res.reExports).toEqual(expect.arrayContaining(['./dto.js', './helpers.js']));
+    expect(res.edges).toContainEqual(
+      expect.objectContaining({
+        edgeType: 'EXPOSES_ROUTE',
+        targetId: 'route::GET /v2/orders/summary',
+      }),
+    );
+    expect(res.edges).toContainEqual(
+      expect.objectContaining({
+        edgeType: 'EXPOSES_ROUTE',
+        targetId: 'route::DELETE /v2/orders/:id',
+      }),
+    );
+    expect(res.symbols.map((s) => s.name)).toContain('registerFastifyRoutes');
+    expect(res.symbolTableHints?.['src/orders/order-api.ts::OrderController.getSummary']).toContain(
+      'order_summary',
+    );
+  });
+
+  it('extracts Java multi-line annotations, multi-path mappings, multi-line signatures, and internal calls', async () => {
+    const extractor = new JavaSpringLanguageExtractor();
+    const res = await extractor.extract(
+      'src/main/java/com/example/BatchController.java',
+      `package com.example;
+@RestController
+@RequestMapping(
+  value = "/v1/batches"
+)
+public class BatchController {
+  private final BatchService batchService;
+
+  @RequestMapping(
+    value = { "/run", "/trigger" },
+    method = RequestMethod.POST
+  )
+  public ResponseEntity<String> triggerBatch(
+    @RequestBody BatchRequest request
+  ) {
+    validateRequest(request);
+    return batchService.executeBatch(request);
+  }
+
+  private void validateRequest(BatchRequest req) {}
+}
+`,
+    );
+
+    expect(res.edges).toContainEqual(
+      expect.objectContaining({
+        edgeType: 'EXPOSES_ROUTE',
+        targetId: 'route::POST /v1/batches/run',
+      }),
+    );
+    expect(res.edges).toContainEqual(
+      expect.objectContaining({
+        edgeType: 'EXPOSES_ROUTE',
+        targetId: 'route::POST /v1/batches/trigger',
+      }),
+    );
+    expect(res.edges).toContainEqual(
+      expect.objectContaining({
+        sourceId: 'src/main/java/com/example/BatchController.java::triggerBatch',
+        targetId: 'validateRequest',
+        edgeType: 'CALLS',
+      }),
+    );
+    expect(res.edges).toContainEqual(
+      expect.objectContaining({
+        sourceId: 'src/main/java/com/example/BatchController.java::triggerBatch',
+        targetId: 'executeBatch',
+        edgeType: 'CALLS',
+      }),
+    );
+  });
+
+  it('extracts Python FastAPI/SQLAlchemy routes, security guards, and calls', async () => {
+    const extractor = new PythonLanguageExtractor();
+    const res = await extractor.extract(
+      'app/orders/router.py',
+      `from app.orders.service import create_order
+
+@router.post("/api/orders")
+async def post_order(payload: OrderCreate, user=Depends(get_current_user)):
+    return create_order(payload)
+`,
+    );
+
+    expect(res.language).toBe('python');
+    expect(res.roleTag).toBe('controller');
+    expect(res.edges).toContainEqual(
+      expect.objectContaining({
+        edgeType: 'EXPOSES_ROUTE',
+        targetId: 'route::POST /api/orders',
+      }),
+    );
+    const routeSym = res.symbols.find((s) => s.kind === 'route');
+    expect(routeSym?.signature).toContain('Depends(get_current_user)');
+    expect(res.edges).toContainEqual(
+      expect.objectContaining({ edgeType: 'CALLS', targetId: 'create_order' }),
+    );
+  });
+
+  it('extracts Go Gin handlers, middleware guards, struct types, and GORM table hints', async () => {
+    const extractor = new GoLanguageExtractor();
+    const res = await extractor.extract(
+      'internal/orders/handler.go',
+      `package orders
+
+type OrderHandler struct{}
+
+func (h *OrderHandler) Register(r *gin.Engine) {
+  r.POST("/v1/orders", AuthMiddleware, CreateOrder)
+}
+
+func FindOrders(db *gorm.DB) {
+  db.Table("orders").Find(&list)
+}
+`,
+    );
+
+    expect(res.language).toBe('go');
+    expect(res.roleTag).toBe('controller');
+    expect(res.edges).toContainEqual(
+      expect.objectContaining({ edgeType: 'EXPOSES_ROUTE', targetId: 'route::POST /v1/orders' }),
+    );
+    const routeSym = res.symbols.find((s) => s.kind === 'route');
+    expect(routeSym?.signature).toContain('AuthMiddleware');
+    expect(res.tableHints).toContain('orders');
+  });
+
+  it('captures @PreAuthorize and @Transactional guards on Java routes', async () => {
+    const extractor = new JavaSpringLanguageExtractor();
+    const res = await extractor.extract(
+      'src/main/java/com/example/SecureController.java',
+      `package com.example;
+@RestController
+public class SecureController {
+  @PreAuthorize("hasRole('ADMIN')")
+  @Transactional
+  @PostMapping("/v1/admin/reset")
+  public void reset() {}
+}
+`,
+    );
+    const routeSym = res.symbols.find((s) => s.kind === 'route');
+    expect(routeSym?.signature).toContain('@PreAuthorize');
+    expect(routeSym?.signature).toContain('@Transactional');
   });
 });
