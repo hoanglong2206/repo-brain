@@ -1,7 +1,7 @@
 import type { CodeEdge, DbEntity, FileNode, SymbolNode, SyncState } from '../entities/graph.js';
 import { domainError, err, ok, type Result } from '../entities/result.js';
 import type { IDbExtractor } from '../ports/db-extractor.js';
-import type { IGitMiner } from '../ports/git-miner.js';
+import type { GitDiffEntry, IGitMiner } from '../ports/git-miner.js';
 import type { IGraphRepository } from '../ports/graph-repository.js';
 import type { ILanguageExtractor } from '../ports/language-extractor.js';
 import type { ILlmSynthesizer, LlmMode } from '../ports/llm-synthesizer.js';
@@ -133,6 +133,7 @@ export interface RunIncrementalSyncInput {
   repoId: string;
   projectRoot: string;
   llmMode: LlmMode;
+  overrideChangedPaths?: string[];
 }
 
 export interface RunIncrementalSyncOutput {
@@ -166,7 +167,8 @@ export class RunIncrementalSyncUseCase {
     }
 
     const syncState = await this.graphRepository.getSyncState(input.repoId);
-    if (!syncState || !syncState.lastIndexedSha) {
+    const hasOverridePaths = Boolean(input.overrideChangedPaths?.length);
+    if (!syncState || (!syncState.lastIndexedSha && !hasOverridePaths)) {
       return ok({
         repoId: input.repoId,
         synced: false,
@@ -181,7 +183,25 @@ export class RunIncrementalSyncUseCase {
     }
 
     try {
-      const diff = await this.gitMiner.getDiffSince(input.projectRoot, syncState.lastIndexedSha);
+      const diff = hasOverridePaths
+        ? {
+            currentBranch: syncState.currentBranch,
+            headSha: syncState.lastIndexedSha,
+            entries: (await Promise.all(
+              Array.from(new Set(input.overrideChangedPaths!.map(normalizePosixPath))).map(
+                async (filePath): Promise<GitDiffEntry> => {
+                  const exists = await this.workspaceReader.exists(
+                    `${input.projectRoot.replace(/[\\/]+$/, '')}/${filePath}`,
+                  );
+                  return {
+                    status: exists ? 'modified' : 'deleted',
+                    filePath,
+                  };
+                },
+              ),
+            )) as GitDiffEntry[],
+          }
+        : await this.gitMiner.getDiffSince(input.projectRoot, syncState.lastIndexedSha);
 
       if (diff.entries.length === 0 && diff.headSha === syncState.lastIndexedSha) {
         return ok({
@@ -216,9 +236,20 @@ export class RunIncrementalSyncUseCase {
 
       const affectedList = [...affectedPaths];
       const beforeSymbols = await this.graphRepository.getSymbolsByFiles(affectedList);
-      const beforeEdges = (await this.graphRepository.getAllEdges()).filter((e) =>
-        beforeSymbols.some((s) => s.id === e.sourceId),
-      );
+      const allBeforeEdges = await this.graphRepository.getAllEdges();
+      const beforeSymbolIds = new Set(beforeSymbols.map((s) => s.id));
+      const beforeEdges = allBeforeEdges.filter((e) => beforeSymbolIds.has(e.sourceId));
+
+      // Identify 1-hop incoming callers referencing changed/deleted files so renamed exports re-link cleanly
+      const incomingNeighborFiles = new Set<string>();
+      for (const edge of allBeforeEdges) {
+        const tgtFile = stripSymbolOrModuleSuffix(edge.targetId);
+        const srcFile = stripSymbolOrModuleSuffix(edge.sourceId);
+        if (tgtFile && affectedPaths.has(tgtFile) && srcFile && !affectedPaths.has(srcFile)) {
+          incomingNeighborFiles.add(srcFile);
+        }
+      }
+
       const beforeDbEntities = await this.graphRepository.getDbEntities();
       const beforeFingerprint = computeSemanticFingerprint(
         beforeSymbols,
@@ -228,6 +259,7 @@ export class RunIncrementalSyncUseCase {
 
       if (deletedPaths.length > 0) {
         await this.graphRepository.deleteFiles(deletedPaths);
+        await this.graphRepository.deleteBusinessFlowsByEntryFiles?.(deletedPaths);
       }
 
       const [existingFiles, pathAliases] = await Promise.all([
@@ -284,7 +316,42 @@ export class RunIncrementalSyncUseCase {
           meta: {
             imports: bundle.imports,
             importBindings: bundle.importBindings,
+            reExports: bundle.reExports,
             tableHints: bundle.tableHints,
+            symbolTableHints: bundle.symbolTableHints,
+          },
+        });
+      }
+
+      for (const neighborRelPath of incomingNeighborFiles) {
+        const neighborExists = await this.workspaceReader.exists(
+          `${input.projectRoot.replace(/[\\/]+$/, '')}/${neighborRelPath}`,
+        );
+        if (!neighborExists) continue;
+
+        const neighborContent = await this.workspaceReader.readFile(
+          input.projectRoot,
+          neighborRelPath,
+        );
+        const neighborBundle = await extractSingleFile({
+          relativePath: neighborRelPath,
+          content: neighborContent,
+          contentHash: this.workspaceReader.hashContent(neighborContent),
+          hotspotScore: existingFilesMap.get(neighborRelPath)?.hotspotScore ?? 0,
+          isLegacy: existingFilesMap.get(neighborRelPath)?.isLegacy ?? false,
+          nowIso,
+          languageExtractors: this.languageExtractors,
+          dbExtractors: this.dbExtractors,
+        });
+        updatedBundles.push({
+          relPath: neighborRelPath,
+          rawEdges: neighborBundle.edges,
+          meta: {
+            imports: neighborBundle.imports,
+            importBindings: neighborBundle.importBindings,
+            reExports: neighborBundle.reExports,
+            tableHints: neighborBundle.tableHints,
+            symbolTableHints: neighborBundle.symbolTableHints,
           },
         });
       }
@@ -353,6 +420,7 @@ export class RunIncrementalSyncUseCase {
           scopedFilePaths: selectiveScope.scopedFilePaths,
         });
         llmInvoked = synthesis.llmInvoked;
+        await this.graphRepository.deleteBusinessFlowsByEntryFiles?.(affectedList);
         if (synthesis.flows.length > 0) {
           await this.graphRepository.upsertBusinessFlows(synthesis.flows);
         }

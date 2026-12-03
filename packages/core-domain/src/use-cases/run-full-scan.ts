@@ -114,6 +114,7 @@ export class RunFullScanUseCase {
       const technologyProfile = await this.projectProfiler.analyzeProject(
         input.projectRoot,
         excludeDirs,
+        relativePaths,
       );
 
       emit('git', 15, 'Mining Git history (Recency, Co-change, Hotspots)...', 0, totalFiles);
@@ -139,49 +140,55 @@ export class RunFullScanUseCase {
       const fileMetaMap = new Map<string, FileLinkMetadata>();
       const filePatternTags = new Map<string, string[]>();
 
-      for (let idx = 0; idx < entries.length; idx++) {
-        const entry = entries[idx];
-        if (!entry) continue;
+      const READ_EXTRACT_CONCURRENCY = 24;
+      for (let startIdx = 0; startIdx < entries.length; startIdx += READ_EXTRACT_CONCURRENCY) {
+        const batch = entries.slice(startIdx, startIdx + READ_EXTRACT_CONCURRENCY);
+        const bundles = await Promise.all(
+          batch.map(async (entry) => {
+            const content = await this.workspaceReader.readFile(input.projectRoot, entry.relativePath);
+            const contentHash = this.workspaceReader.hashContent(content);
+            const hotspotScore = gitResult.fileHotspotScores[entry.relativePath] ?? 0;
+            const isLegacy = legacyMap.get(entry.relativePath) ?? false;
 
-        const content = await this.workspaceReader.readFile(input.projectRoot, entry.relativePath);
-        const contentHash = this.workspaceReader.hashContent(content);
-        const hotspotScore = gitResult.fileHotspotScores[entry.relativePath] ?? 0;
-        const isLegacy = legacyMap.get(entry.relativePath) ?? false;
+            return extractSingleFile({
+              relativePath: entry.relativePath,
+              content,
+              contentHash,
+              hotspotScore,
+              isLegacy,
+              nowIso,
+              languageExtractors: this.languageExtractors,
+              dbExtractors: this.dbExtractors,
+            });
+          }),
+        );
 
-        const bundle = await extractSingleFile({
-          relativePath: entry.relativePath,
-          content,
-          contentHash,
-          hotspotScore,
-          isLegacy,
-          nowIso,
-          languageExtractors: this.languageExtractors,
-          dbExtractors: this.dbExtractors,
-        });
-
-        fileNodes.push(bundle.fileNode);
-        allSymbols.push(...bundle.symbols);
-        rawEdges.push(...bundle.edges);
-        allDbEntities.push(...bundle.dbEntities);
-        fileMetaMap.set(bundle.fileNode.path, {
-          imports: bundle.imports,
-          importBindings: bundle.importBindings,
-          tableHints: bundle.tableHints,
-        });
-        if (bundle.patternTags.length > 0) {
-          filePatternTags.set(bundle.fileNode.path, bundle.patternTags);
+        for (const bundle of bundles) {
+          fileNodes.push(bundle.fileNode);
+          allSymbols.push(...bundle.symbols);
+          rawEdges.push(...bundle.edges);
+          allDbEntities.push(...bundle.dbEntities);
+          fileMetaMap.set(bundle.fileNode.path, {
+            imports: bundle.imports,
+            importBindings: bundle.importBindings,
+            reExports: bundle.reExports,
+            tableHints: bundle.tableHints,
+            symbolTableHints: bundle.symbolTableHints,
+          });
+          if (bundle.patternTags.length > 0) {
+            filePatternTags.set(bundle.fileNode.path, bundle.patternTags);
+          }
         }
 
-        if (idx % 20 === 0 || idx === entries.length - 1) {
-          const pct = totalFiles > 0 ? 20 + Math.round(((idx + 1) / totalFiles) * 45) : 65;
-          emit(
-            'ast',
-            pct,
-            `Extracted AST & DB metadata (${idx + 1}/${totalFiles})`,
-            idx + 1,
-            totalFiles,
-          );
-        }
+        const processed = Math.min(entries.length, startIdx + batch.length);
+        const pct = totalFiles > 0 ? 20 + Math.round((processed / totalFiles) * 45) : 65;
+        emit(
+          'ast',
+          pct,
+          `Extracted AST & DB metadata (${processed}/${totalFiles})`,
+          processed,
+          totalFiles,
+        );
       }
 
       const mergedDbEntities = mergeDbEntities(allDbEntities);
@@ -202,20 +209,9 @@ export class RunFullScanUseCase {
         existingConflicts,
       });
 
-      emit('storage', 70, 'Persisting Knowledge Graph & FTS5 index...', totalFiles, totalFiles);
       const existingRules = await this.graphRepository.getLearnedRules();
-      await this.graphRepository.clearAll();
-      await this.graphRepository.upsertFiles(fileNodes);
-      await this.graphRepository.upsertSymbols(allSymbols);
-      await this.graphRepository.upsertEdges(linkedEdges);
-      await this.graphRepository.upsertDbEntities(mergedDbEntities);
-      await this.graphRepository.upsertCoChanges(gitResult.coChanges);
-      await this.graphRepository.upsertConflicts(mergedConflicts);
-      for (const rule of existingRules) {
-        await this.graphRepository.insertLearnedRule(rule);
-      }
 
-      emit('llm', 82, `Synthesizing business flows (${input.llmMode})...`, totalFiles, totalFiles);
+      emit('llm', 75, `Synthesizing business flows (${input.llmMode})...`, totalFiles, totalFiles);
       const synthesis = await this.llmSynthesizer.synthesize({
         projectRoot: input.projectRoot,
         mode: input.llmMode,
@@ -225,16 +221,42 @@ export class RunFullScanUseCase {
         dbEntities: mergedDbEntities,
       });
 
-      await this.graphRepository.upsertBusinessFlows(synthesis.flows);
-      await this.graphRepository.saveTechnologyProfile(technologyProfile);
-
       const syncState: SyncState = {
         repoId: input.repoId,
         currentBranch: gitResult.currentBranch,
         lastIndexedSha: gitResult.headSha,
         lastSyncedAt: new Date().toISOString(),
       };
-      await this.graphRepository.saveSyncState(syncState);
+
+      emit('storage', 90, 'Persisting Knowledge Graph & FTS5 index atomically...', totalFiles, totalFiles);
+      if (this.graphRepository.replaceFullScanSnapshot) {
+        await this.graphRepository.replaceFullScanSnapshot({
+          files: fileNodes,
+          symbols: allSymbols,
+          edges: linkedEdges,
+          dbEntities: mergedDbEntities,
+          coChanges: gitResult.coChanges,
+          conflicts: mergedConflicts,
+          learnedRules: existingRules,
+          flows: synthesis.flows,
+          technologyProfile,
+          syncState,
+        });
+      } else {
+        await this.graphRepository.clearAll();
+        await this.graphRepository.upsertFiles(fileNodes);
+        await this.graphRepository.upsertSymbols(allSymbols);
+        await this.graphRepository.upsertEdges(linkedEdges);
+        await this.graphRepository.upsertDbEntities(mergedDbEntities);
+        await this.graphRepository.upsertCoChanges(gitResult.coChanges);
+        await this.graphRepository.upsertConflicts(mergedConflicts);
+        for (const rule of existingRules) {
+          await this.graphRepository.insertLearnedRule(rule);
+        }
+        await this.graphRepository.upsertBusinessFlows(synthesis.flows);
+        await this.graphRepository.saveTechnologyProfile(technologyProfile);
+        await this.graphRepository.saveSyncState(syncState);
+      }
 
       const verificationProfiles = await this.workspaceReader.detectVerificationProfiles(
         input.projectRoot,

@@ -1,5 +1,5 @@
 import type { DirectoryMap } from './directory-map.js';
-import type { DbEntity } from './graph.js';
+import type { CodeEdge, DbEntity, FileNode, SymbolNode } from './graph.js';
 import type { TechnologyProfile } from './technology-profile.js';
 
 export interface BusinessFlow {
@@ -72,6 +72,9 @@ export interface ContextPackInput {
   businessFlows: BusinessFlow[];
   dbEntitiesCount: number;
   dbEntities?: DbEntity[];
+  files?: FileNode[];
+  symbols?: SymbolNode[];
+  edges?: CodeEdge[];
   technologyProfile?: TechnologyProfile | null;
   directoryMap?: DirectoryMap | null;
   conventions?: ProjectConventionsSummary | null;

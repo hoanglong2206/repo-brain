@@ -48,16 +48,16 @@ describe('ProjectProfiler', () => {
       profile.findings.find((item) => item.category === category && item.name === name);
 
     expect(profile.sourceFilesCount).toBe(6);
-    expect(profile.parserSupportedFilesCount).toBe(2);
+    expect(profile.parserSupportedFilesCount).toBe(4);
     expect(finding('language', 'TypeScript')).toMatchObject({
       fileCount: 2,
       parserSupported: true,
     });
     expect(finding('language', 'Python')).toMatchObject({
       fileCount: 1,
-      parserSupported: false,
+      parserSupported: true,
     });
-    expect(finding('language', 'Go')).toMatchObject({ fileCount: 1 });
+    expect(finding('language', 'Go')).toMatchObject({ fileCount: 1, parserSupported: true });
     expect(finding('language', 'Prisma Schema')).toMatchObject({
       fileCount: 1,
       parserSupported: false,
@@ -125,6 +125,23 @@ describe('ProjectProfiler', () => {
     expect(profile.classification?.purposeSummary).toContain('invoice workflows');
     expect(profile.classification?.primaryStack).toEqual(
       expect.arrayContaining(['React', 'Fastify', 'Drizzle ORM', 'PostgreSQL']),
+    );
+  });
+
+  it('reuses preWalkedPaths for single-pass language counting while scanning manifests', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'repo-brain-profiler-pre-'));
+    projectRoots.push(root);
+    await write(root, 'package.json', JSON.stringify({ dependencies: { fastify: '^5.0.0' } }));
+    await write(root, 'src/a.ts', 'export const a = 1;\n');
+    await write(root, 'src/b.ts', 'export const b = 2;\n');
+
+    const profile = await new ProjectProfiler().analyzeProject(root, [], ['src/a.ts', 'src/b.ts']);
+    expect(profile.sourceFilesCount).toBe(2);
+    expect(profile.findings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ category: 'language', name: 'TypeScript', fileCount: 2 }),
+        expect.objectContaining({ category: 'framework', name: 'Fastify' }),
+      ]),
     );
   });
 });

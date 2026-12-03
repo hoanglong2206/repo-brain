@@ -12,6 +12,19 @@ import type {
 import type { BusinessFlow, LearnedRule, LearnedRuleStatus } from '../entities/knowledge.js';
 import type { TechnologyProfile } from '../entities/technology-profile.js';
 
+export interface FullScanSnapshotPayload {
+  files: FileNode[];
+  symbols: SymbolNode[];
+  edges: CodeEdge[];
+  dbEntities: DbEntity[];
+  coChanges: CoChangePair[];
+  conflicts: ConflictItem[];
+  learnedRules: LearnedRule[];
+  flows: BusinessFlow[];
+  technologyProfile: TechnologyProfile;
+  syncState: SyncState;
+}
+
 export interface SubgraphTraversalResult {
   symbols: SymbolNode[];
   edges: CodeEdge[];
@@ -50,6 +63,7 @@ export interface IGraphRepository {
 
   upsertBusinessFlows(flows: BusinessFlow[]): Promise<void>;
   getBusinessFlows(): Promise<BusinessFlow[]>;
+  deleteBusinessFlowsByEntryFiles?(filePaths: string[]): Promise<void>;
   updateBusinessFlow(
     id: string,
     patch: Partial<Pick<BusinessFlow, 'name' | 'domain' | 'summary' | 'pathNodes' | 'verified'>>,
@@ -75,5 +89,6 @@ export interface IGraphRepository {
   saveTechnologyProfile(profile: TechnologyProfile): Promise<void>;
 
   clearAll(): Promise<void>;
+  replaceFullScanSnapshot?(snapshot: FullScanSnapshotPayload): Promise<void>;
   getStats(): Promise<RepoStats>;
 }

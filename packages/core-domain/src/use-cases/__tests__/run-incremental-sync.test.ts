@@ -115,6 +115,11 @@ class InMemorySyncRepository implements IGraphRepository {
   async getBusinessFlows(): Promise<BusinessFlow[]> {
     return this.flows;
   }
+  async deleteBusinessFlowsByEntryFiles(filePaths: string[]): Promise<void> {
+    this.flows = this.flows.filter(
+      (flow) => !flow.entryPointId || !filePaths.some((fp) => flow.entryPointId!.startsWith(`${fp}::`)),
+    );
+  }
   async updateBusinessFlow(): Promise<BusinessFlow | null> {
     return null;
   }
@@ -395,5 +400,31 @@ describe('RunIncrementalSyncUseCase', () => {
     expect(repo.flows.map((f) => f.id)).toEqual(
       expect.arrayContaining(['flow_billing', 'flow_orders']),
     );
+  });
+
+  it('prunes business flows belonging to deleted files during incremental sync', async () => {
+    const { workspaceReader, repo, useCase } = setup([
+      { status: 'deleted', filePath: 'src/orders/order-service.ts' },
+    ]);
+    workspaceReader.files.delete('src/orders/order-service.ts');
+    repo.flows.push({
+      id: 'flow_stale_order',
+      name: 'Stale Order Flow',
+      domain: 'orders',
+      entryPointId: 'src/orders/order-service.ts::createOrder',
+      pathNodes: ['src/orders/order-service.ts'],
+      summary: 'Old order flow',
+      verified: false,
+    });
+
+    const res = await useCase.execute({
+      repoId: 'r1',
+      projectRoot: '/repo',
+      llmMode: 'deterministic-only',
+    });
+
+    expect(res.ok).toBe(true);
+    expect(repo.flows.map((f) => f.id)).not.toContain('flow_stale_order');
+    expect(repo.flows.map((f) => f.id)).toContain('flow_billing');
   });
 });

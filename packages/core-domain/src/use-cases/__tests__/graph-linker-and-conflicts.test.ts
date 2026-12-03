@@ -272,4 +272,70 @@ describe('mergeDbEntities', () => {
       relations: [{ field: 'contract_id', targetTable: 'CM_CONTRACT', kind: 'many-to-one' }],
     });
   });
+
+  it('preserves distinct colliding table names across multiple explicit schemas', () => {
+    const merged = mergeDbEntities([
+      {
+        tableName: 'users',
+        schemaName: 'auth',
+        mappedSymbolId: 'db/01.sql::users',
+        columns: [{ name: 'id', type: 'UUID', nullable: false, isPrimaryKey: true }],
+        relations: [],
+      },
+      {
+        tableName: 'users',
+        schemaName: 'billing',
+        mappedSymbolId: 'db/02.sql::users',
+        columns: [{ name: 'tax_id', type: 'VARCHAR(32)', nullable: true, isPrimaryKey: false }],
+        relations: [],
+      },
+    ]);
+
+    expect(merged).toHaveLength(2);
+    expect(merged.map((e) => e.tableName).sort()).toEqual(['auth.users', 'billing.users']);
+  });
+});
+
+describe('deep barrel re-exports & method-level USES_TABLE', () => {
+  it('links symbols across 3-level re-export barrels and emits method-scoped USES_TABLE edges', () => {
+    const now = new Date().toISOString();
+    const files = [
+      { path: 'src/a.ts', lang: 'typescript', contentHash: '1', roleTag: 'controller', isLegacy: false, hotspotScore: 0, updatedAt: now },
+      { path: 'src/index.ts', lang: 'typescript', contentHash: '2', roleTag: 'module', isLegacy: false, hotspotScore: 0, updatedAt: now },
+      { path: 'src/barrel.ts', lang: 'typescript', contentHash: '3', roleTag: 'module', isLegacy: false, hotspotScore: 0, updatedAt: now },
+      { path: 'src/repo.ts', lang: 'typescript', contentHash: '4', roleTag: 'persistence', isLegacy: false, hotspotScore: 0, updatedAt: now },
+    ];
+    const symbols = [
+      { id: 'src/a.ts::handle', filePath: 'src/a.ts', name: 'handle', kind: 'function' as const, signature: 'handle()', startLine: 1, endLine: 5, exported: true },
+      { id: 'src/repo.ts::saveBatch', filePath: 'src/repo.ts', name: 'saveBatch', kind: 'function' as const, signature: 'saveBatch()', startLine: 1, endLine: 5, exported: true },
+    ];
+    const rawEdges = [
+      { sourceId: 'src/a.ts::handle', targetId: 'saveBatch', edgeType: 'CALLS' as const, weight: 0.9 },
+    ];
+    const fileMetaMap = new Map<string, FileLinkMetadata>([
+      ['src/a.ts', { imports: ['./index.js'], importBindings: [{ specifier: './index.js', importedNames: ['saveBatch'] }], tableHints: [] }],
+      ['src/index.ts', { imports: ['./barrel.js'], importBindings: [], reExports: ['./barrel.js'], tableHints: [] }],
+      ['src/barrel.ts', { imports: ['./repo.js'], importBindings: [], reExports: ['./repo.js'], tableHints: [] }],
+      ['src/repo.ts', { imports: [], importBindings: [], tableHints: ['batches'], symbolTableHints: { 'src/repo.ts::saveBatch': ['batches'] } }],
+    ]);
+    const dbEntities = [
+      { tableName: 'batches', schemaName: 'public', columns: [], relations: [], mappedSymbolId: null },
+    ];
+
+    const linked = linkCrossFileGraph({ files, symbols, rawEdges, dbEntities, fileMetaMap });
+    expect(linked).toContainEqual(
+      expect.objectContaining({
+        sourceId: 'src/a.ts::handle',
+        targetId: 'src/repo.ts::saveBatch',
+        edgeType: 'CALLS',
+      }),
+    );
+    expect(linked).toContainEqual(
+      expect.objectContaining({
+        sourceId: 'src/repo.ts::saveBatch',
+        targetId: 'db::batches',
+        edgeType: 'USES_TABLE',
+      }),
+    );
+  });
 });

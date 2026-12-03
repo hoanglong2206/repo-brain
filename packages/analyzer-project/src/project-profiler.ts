@@ -20,8 +20,8 @@ const LANGUAGE_BY_EXTENSION: Record<string, { name: string; parserSupported: boo
   '.mjs': { name: 'JavaScript', parserSupported: true },
   '.cjs': { name: 'JavaScript', parserSupported: true },
   '.java': { name: 'Java', parserSupported: true },
-  '.py': { name: 'Python', parserSupported: false },
-  '.go': { name: 'Go', parserSupported: false },
+  '.py': { name: 'Python', parserSupported: true },
+  '.go': { name: 'Go', parserSupported: true },
   '.rs': { name: 'Rust', parserSupported: false },
   '.cs': { name: 'C#', parserSupported: false },
   '.c': { name: 'C', parserSupported: false },
@@ -117,7 +117,11 @@ interface PackageSignalSummary {
 }
 
 export class ProjectProfiler implements IProjectProfiler {
-  async analyzeProject(projectRoot: string, excludeDirs: string[]): Promise<TechnologyProfile> {
+  async analyzeProject(
+    projectRoot: string,
+    excludeDirs: string[],
+    preWalkedPaths?: string[],
+  ): Promise<TechnologyProfile> {
     const warnings: string[] = [];
     const excludedDirectories = new Set([...EXCLUDED_DIRECTORY_NAMES, ...excludeDirs]);
     const languageCounts = new Map<
@@ -127,11 +131,18 @@ export class ProjectProfiler implements IProjectProfiler {
     const manifests: ManifestDocument[] = [];
     const readmeDocs: Array<{ path: string; content: string }> = [];
 
+    const hasPreWalked = Array.isArray(preWalkedPaths) && preWalkedPaths.length > 0;
+    if (hasPreWalked) {
+      for (const relPath of preWalkedPaths) {
+        recordLanguageExtension(relPath, languageCounts);
+      }
+    }
+
     await walkProject(
       projectRoot,
       projectRoot,
       excludedDirectories,
-      languageCounts,
+      hasPreWalked ? null : languageCounts,
       manifests,
       readmeDocs,
       warnings,
@@ -371,11 +382,30 @@ export class ProjectProfiler implements IProjectProfiler {
   }
 }
 
+function recordLanguageExtension(
+  relativePath: string,
+  languages: Map<string, { count: number; paths: string[]; parserSupported: boolean }>,
+): void {
+  const extension = extname(relativePath).toLowerCase();
+  const language = LANGUAGE_BY_EXTENSION[extension];
+  if (!language) return;
+  const current = languages.get(language.name) ?? {
+    count: 0,
+    paths: [],
+    parserSupported: language.parserSupported,
+  };
+  current.count += 1;
+  if (current.paths.length < MAX_EVIDENCE_PATHS) {
+    current.paths.push(relativePath);
+  }
+  languages.set(language.name, current);
+}
+
 async function walkProject(
   root: string,
   directory: string,
   excludedDirectories: Set<string>,
-  languages: Map<string, { count: number; paths: string[]; parserSupported: boolean }>,
+  languages: Map<string, { count: number; paths: string[]; parserSupported: boolean }> | null,
   manifests: ManifestDocument[],
   readmeDocs: Array<{ path: string; content: string }>,
   warnings: string[],
@@ -390,6 +420,7 @@ async function walkProject(
     return;
   }
 
+  const subDirs: string[] = [];
   for (const entry of entries) {
     const absolutePath = join(directory, entry.name);
     const relativePath = relative(root, absolutePath).replace(/\\/g, '/');
@@ -401,33 +432,14 @@ async function walkProject(
       ) {
         continue;
       }
-      await walkProject(
-        root,
-        absolutePath,
-        excludedDirectories,
-        languages,
-        manifests,
-        readmeDocs,
-        warnings,
-      );
+      subDirs.push(absolutePath);
       continue;
     }
 
     if (!entry.isFile()) continue;
 
-    const extension = extname(entry.name).toLowerCase();
-    const language = LANGUAGE_BY_EXTENSION[extension];
-    if (language) {
-      const current = languages.get(language.name) ?? {
-        count: 0,
-        paths: [],
-        parserSupported: language.parserSupported,
-      };
-      current.count += 1;
-      if (current.paths.length < MAX_EVIDENCE_PATHS) {
-        current.paths.push(relativePath);
-      }
-      languages.set(language.name, current);
+    if (languages) {
+      recordLanguageExtension(relativePath, languages);
     }
 
     const lowerName = basename(entry.name).toLowerCase();
@@ -463,6 +475,16 @@ async function walkProject(
     } catch (error) {
       warnings.push(`Could not read manifest "${relativePath}": ${errorMessage(error)}`);
     }
+  }
+
+  const DIR_CONCURRENCY = 8;
+  for (let i = 0; i < subDirs.length; i += DIR_CONCURRENCY) {
+    const slice = subDirs.slice(i, i + DIR_CONCURRENCY);
+    await Promise.all(
+      slice.map((subDir) =>
+        walkProject(root, subDir, excludedDirectories, languages, manifests, readmeDocs, warnings),
+      ),
+    );
   }
 }
 

@@ -26,7 +26,9 @@ export interface FileExtractionBundle {
   dbEntities: DbEntity[];
   imports: string[];
   importBindings: ImportBinding[];
+  reExports: string[];
   tableHints: string[];
+  symbolTableHints: Record<string, string[]>;
   patternTags: string[];
 }
 
@@ -58,7 +60,9 @@ export async function extractSingleFile(params: {
   const dbEntities: DbEntity[] = [];
   let imports: string[] = [];
   let importBindings: ImportBinding[] = [];
+  let reExports: string[] = [];
   let tableHints: string[] = [];
+  let symbolTableHints: Record<string, string[]> = {};
   let patternTags: string[] = [];
 
   for (const extractor of languageExtractors) {
@@ -72,7 +76,9 @@ export async function extractSingleFile(params: {
       importBindings =
         result.importBindings ??
         result.imports.map((specifier) => ({ specifier, importedNames: [] }));
+      reExports = result.reExports ?? [];
       tableHints = result.tableHints ?? [];
+      symbolTableHints = result.symbolTableHints ?? {};
       patternTags = result.patternTags ?? [];
       break;
     }
@@ -103,7 +109,9 @@ export async function extractSingleFile(params: {
     dbEntities,
     imports,
     importBindings,
+    reExports,
     tableHints,
+    symbolTableHints,
     patternTags,
   };
 }
@@ -137,45 +145,97 @@ export function computeSemanticFingerprint(
  * Deduplicate and fuse DB entities extracted across SQL DDL, ALTER scripts,
  * Prisma/Drizzle schemas, and JPA @Entity classes into one canonical entry per table.
  */
+function isDefaultSchema(schemaName: string): boolean {
+  const lower = schemaName.toLowerCase();
+  return lower === 'public' || lower === 'jpa' || lower === 'alter';
+}
+
+function bareTableKey(rawTableName: string): string {
+  const clean = rawTableName.trim().toLowerCase();
+  const dotIdx = clean.lastIndexOf('.');
+  return dotIdx >= 0 ? clean.slice(dotIdx + 1) : clean;
+}
+
+/**
+ * Deduplicate and fuse DB entities extracted across SQL DDL, ALTER scripts,
+ * Prisma/Drizzle schemas, Liquibase changelogs, and JPA @Entity classes.
+ * Distinct explicit schemas with colliding table names (e.g. auth.users vs billing.users)
+ * are preserved separately instead of overwriting each other.
+ */
 export function mergeDbEntities(entities: DbEntity[]): DbEntity[] {
   if (entities.length === 0) return [];
 
-  const aliasToCanonicalLower = new Map<string, string>();
+  const explicitSchemasByBareTable = new Map<string, Set<string>>();
+  for (const entity of entities) {
+    const bare = bareTableKey(entity.tableName);
+    if (!isDefaultSchema(entity.schemaName)) {
+      const set = explicitSchemasByBareTable.get(bare) ?? new Set<string>();
+      set.add(entity.schemaName.toLowerCase());
+      explicitSchemasByBareTable.set(bare, set);
+    }
+  }
+
+  const collidingBareTables = new Set<string>();
+  for (const [bare, schemas] of explicitSchemasByBareTable) {
+    if (schemas.size > 1) collidingBareTables.add(bare);
+  }
+
+  const resolveMergeKey = (entity: DbEntity): string => {
+    const bare = bareTableKey(entity.tableName);
+    if (collidingBareTables.has(bare)) {
+      const schemaKey = entity.schemaName.toLowerCase();
+      return `${schemaKey}::${bare}`;
+    }
+    return bare;
+  };
+
+  const aliasToCanonicalKey = new Map<string, string>();
   const canonicalDisplayName = new Map<string, string>();
 
   for (const entity of entities) {
-    const key = entity.tableName.toLowerCase();
-    const prevName = canonicalDisplayName.get(key);
+    const bare = bareTableKey(entity.tableName);
+    const mergeKey = resolveMergeKey(entity);
+    const bareNameWithoutSchema = entity.tableName.includes('.')
+      ? entity.tableName.split('.').pop()!
+      : entity.tableName;
+    const desiredName = collidingBareTables.has(bare)
+      ? `${entity.schemaName}.${bareNameWithoutSchema}`
+      : bareNameWithoutSchema;
+
+    const prevName = canonicalDisplayName.get(mergeKey);
     const isSqlOrSchema = entity.schemaName !== 'jpa' && entity.schemaName !== 'alter';
     if (!prevName || isSqlOrSchema) {
-      canonicalDisplayName.set(key, entity.tableName);
+      canonicalDisplayName.set(mergeKey, desiredName);
     }
 
     if (entity.mappedSymbolId?.includes('::')) {
       const symbolName = entity.mappedSymbolId.split('::').pop() ?? '';
-      if (symbolName) {
-        aliasToCanonicalLower.set(symbolName.toLowerCase(), key);
+      if (symbolName && !collidingBareTables.has(bare)) {
+        aliasToCanonicalKey.set(symbolName.toLowerCase(), mergeKey);
       }
     }
-    aliasToCanonicalLower.set(key, key);
-    aliasToCanonicalLower.set(key.replace(/_/g, ''), key);
+    aliasToCanonicalKey.set(`${entity.schemaName.toLowerCase()}.${bare}`, mergeKey);
+    if (!collidingBareTables.has(bare)) {
+      aliasToCanonicalKey.set(bare, mergeKey);
+      aliasToCanonicalKey.set(bare.replace(/_/g, ''), mergeKey);
+    }
   }
 
   const mergedMap = new Map<string, DbEntity>();
 
   for (const incoming of entities) {
-    const key = incoming.tableName.toLowerCase();
-    const existing = mergedMap.get(key);
+    const mergeKey = resolveMergeKey(incoming);
+    const existing = mergedMap.get(mergeKey);
 
     if (!existing) {
-      mergedMap.set(key, {
-        tableName: canonicalDisplayName.get(key) ?? incoming.tableName,
+      mergedMap.set(mergeKey, {
+        tableName: canonicalDisplayName.get(mergeKey) ?? incoming.tableName,
         schemaName: incoming.schemaName,
         mappedSymbolId: incoming.mappedSymbolId,
         columns: incoming.columns.map((c) => ({ ...c })),
         relations: incoming.relations.map((r) => ({
           ...r,
-          targetTable: resolveAliasTable(r.targetTable, aliasToCanonicalLower, canonicalDisplayName),
+          targetTable: resolveAliasTable(r.targetTable, aliasToCanonicalKey, canonicalDisplayName),
         })),
       });
       continue;
@@ -210,7 +270,7 @@ export function mergeDbEntities(entities: DbEntity[]): DbEntity[] {
     for (const rel of incoming.relations) {
       const resolvedTarget = resolveAliasTable(
         rel.targetTable,
-        aliasToCanonicalLower,
+        aliasToCanonicalKey,
         canonicalDisplayName,
       );
       const duplicate = existing.relations.some(
@@ -265,6 +325,7 @@ function detectFallbackLanguage(filePath: string): string {
   if (lower.endsWith('.ex') || lower.endsWith('.exs')) return 'elixir';
   if (lower.endsWith('.prisma')) return 'prisma';
   if (lower.endsWith('.sql')) return 'sql';
+  if (lower.endsWith('.xml') || lower.endsWith('.yaml') || lower.endsWith('.yml')) return 'db-schema';
   if (lower.endsWith('.json')) return 'json';
   if (lower.endsWith('.md')) return 'markdown';
   return 'unknown';

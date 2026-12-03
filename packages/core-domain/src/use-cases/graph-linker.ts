@@ -4,7 +4,9 @@ import type { ImportBinding } from '../ports/language-extractor.js';
 export interface FileLinkMetadata {
   imports: string[];
   importBindings: ImportBinding[];
+  reExports?: string[];
   tableHints: string[];
+  symbolTableHints?: Record<string, string[]>;
 }
 
 export interface LinkCrossFileGraphInput {
@@ -68,7 +70,18 @@ export function linkCrossFileGraph(input: LinkCrossFileGraphInput): CodeEdge[] {
 
   const dbByLowerName = new Map<string, DbEntity>();
   for (const entity of input.dbEntities) {
-    dbByLowerName.set(entity.tableName.toLowerCase(), entity);
+    const lowerName = entity.tableName.toLowerCase();
+    dbByLowerName.set(lowerName, entity);
+    if (entity.schemaName) {
+      dbByLowerName.set(`${entity.schemaName.toLowerCase()}.${lowerName}`, entity);
+    }
+    const dotIdx = lowerName.indexOf('.');
+    if (dotIdx >= 0) {
+      const bare = lowerName.slice(dotIdx + 1);
+      if (!dbByLowerName.has(bare)) {
+        dbByLowerName.set(bare, entity);
+      }
+    }
   }
 
   const pathAliases = input.pathAliases ?? {};
@@ -124,6 +137,48 @@ export function linkCrossFileGraph(input: LinkCrossFileGraphInput): CodeEdge[] {
     return matchFileCandidate(cleanSpec, fileSet);
   };
 
+  const findSymbolThroughReExports = (
+    targetFile: string,
+    lookupName: string,
+    visited: Set<string>,
+    depth: number,
+  ): SymbolNode | null => {
+    if (visited.has(targetFile)) return null;
+    visited.add(targetFile);
+
+    const direct = symbolByFileAndName.get(targetFile)?.get(lookupName);
+    if (direct) return direct;
+    if (depth >= 3) return null;
+
+    const targetMeta = input.fileMetaMap.get(targetFile);
+    if (!targetMeta) return null;
+
+    for (const binding of targetMeta.importBindings) {
+      if (binding.importedNames.length > 0 && !binding.importedNames.includes(lookupName)) {
+        continue;
+      }
+      const nextFile = resolveModuleTarget(targetFile, binding.specifier);
+      if (!nextFile) continue;
+      const found = findSymbolThroughReExports(nextFile, lookupName, visited, depth + 1);
+      if (found) return found;
+    }
+
+    const barrelSpecs =
+      targetMeta.reExports && targetMeta.reExports.length > 0
+        ? targetMeta.reExports
+        : depth === 0
+          ? targetMeta.imports
+          : [];
+    for (const reSpec of barrelSpecs) {
+      const nextFile = resolveModuleTarget(targetFile, reSpec);
+      if (!nextFile) continue;
+      const found = findSymbolThroughReExports(nextFile, lookupName, visited, depth + 1);
+      if (found) return found;
+    }
+
+    return null;
+  };
+
   const resolveImportedSymbol = (
     sourceFile: string,
     identifier: string,
@@ -139,7 +194,9 @@ export function linkCrossFileGraph(input: LinkCrossFileGraphInput): CodeEdge[] {
       for (const binding of meta.importBindings) {
         const directMatch =
           binding.importedNames.includes(identifier) ||
-          binding.importedNames.some((n) => n === `* as ${identifier}` || n.endsWith(` as ${identifier}`));
+          binding.importedNames.some(
+            (n) => n === `* as ${identifier}` || n.endsWith(` as ${identifier}`),
+          );
         const nsPrefixMatch =
           identifier.includes('.') &&
           binding.importedNames.some((n) => n === `* as ${identifier.split('.')[0]}`);
@@ -150,19 +207,9 @@ export function linkCrossFileGraph(input: LinkCrossFileGraphInput): CodeEdge[] {
         if (!targetFile) continue;
 
         const lookupName = nsPrefixMatch ? identifier.split('.').slice(1).join('.') : identifier;
-        const targetMap = symbolByFileAndName.get(targetFile);
-        const found = targetMap?.get(lookupName);
-        if (found) return found;
-
-        // Re-export / barrel fallback: follow 1 level of index.ts imports
-        const targetMeta = input.fileMetaMap.get(targetFile);
-        if (targetMeta) {
-          for (const nestedSpec of targetMeta.imports) {
-            const nestedFile = resolveModuleTarget(targetFile, nestedSpec);
-            if (!nestedFile) continue;
-            const nestedFound = symbolByFileAndName.get(nestedFile)?.get(lookupName);
-            if (nestedFound) return nestedFound;
-          }
+        const found = findSymbolThroughReExports(targetFile, lookupName, new Set<string>(), 0);
+        if (found && (!preferredKind || found.kind === preferredKind)) {
+          return found;
         }
       }
 
@@ -245,20 +292,38 @@ export function linkCrossFileGraph(input: LinkCrossFileGraphInput): CodeEdge[] {
     pushEdge(edge);
   }
 
-  // Emit USES_TABLE edges connecting code modules/symbols to DbEntities
+  // Emit USES_TABLE edges connecting code methods/modules to DbEntities
   for (const file of input.files) {
     const normFile = normalizePosix(file.path);
     const meta = input.fileMetaMap.get(normFile);
     const fileSymbols = symbolsByFile.get(normFile) ?? [];
     const anchorSymbol = fileSymbols.find((s) => s.exported) ?? fileSymbols[0];
-    const sourceId = anchorSymbol?.id ?? `${normFile}::__module__`;
+    const fallbackSourceId = anchorSymbol?.id ?? `${normFile}::__module__`;
 
     if (meta) {
+      const symbolScopedTables = new Set<string>();
+      if (meta.symbolTableHints) {
+        for (const [symId, hints] of Object.entries(meta.symbolTableHints)) {
+          for (const hint of hints) {
+            const matched = dbByLowerName.get(hint.toLowerCase());
+            if (matched) {
+              symbolScopedTables.add(matched.tableName.toLowerCase());
+              pushEdge({
+                sourceId: symId,
+                targetId: matched.mappedSymbolId ?? `db::${matched.tableName}`,
+                edgeType: 'USES_TABLE',
+                weight: 0.95,
+              });
+            }
+          }
+        }
+      }
+
       for (const hint of meta.tableHints) {
         const matched = dbByLowerName.get(hint.toLowerCase());
-        if (matched) {
+        if (matched && !symbolScopedTables.has(matched.tableName.toLowerCase())) {
           pushEdge({
-            sourceId,
+            sourceId: fallbackSourceId,
             targetId: matched.mappedSymbolId ?? `db::${matched.tableName}`,
             edgeType: 'USES_TABLE',
             weight: 0.9,
