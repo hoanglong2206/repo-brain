@@ -31,6 +31,8 @@ const CONTROL_FLOW_KEYWORDS = new Set([
 const HTTP_VERBS = new Set(['get', 'post', 'put', 'patch', 'delete', 'route', 'all']);
 const HTTP_CLIENT_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete']);
 const HTTP_CLIENT_OBJECT_RE = /(?:^|\.)(?:axios|daemonAxios|http|httpClient|api|apiClient|client|request)$/i;
+const NON_ROUTE_RECEIVER_RE =
+  /(?:^|\.)(?:map|cache|storage|localStorage|sessionStorage|settingsStorage|settings|store|searchParams|urlSearchParams|params|headers|cookies|formData|registry|env|config|opts|options)$|(?:Map|Cache|Storage|Store|Registry|Headers|Params)$/i;
 const NEST_ROUTE_DECORATORS = new Map<string, string>([
   ['Get', 'GET'],
   ['Post', 'POST'],
@@ -700,33 +702,40 @@ function handleCallExpression(
       }
     }
 
-    if (HTTP_VERBS.has(lowerProp) && lowerProp !== 'all' && !isHttpClientCall) {
+    if (
+      HTTP_VERBS.has(lowerProp) &&
+      lowerProp !== 'all' &&
+      !isHttpClientCall &&
+      !NON_ROUTE_RECEIVER_RE.test(receiverText)
+    ) {
       if (lowerProp === 'route' && node.arguments[0] && ts.isObjectLiteralExpression(node.arguments[0])) {
         registerObjectRouteOption(node.arguments[0], callerId, startLine, sf, state);
       } else if (node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
-        const routePath = node.arguments[0].text;
-        const routeName = `${lowerProp.toUpperCase()} ${routePath}`;
-        const middleArgs = node.arguments.slice(1, -1).map((a) => a.getText(sf).trim());
-        const guardText =
-          middleArgs.length > 0 ? ` [guards: ${middleArgs.slice(0, 3).join(', ')}]` : '';
-        pushSymbol(state, routeName, 'route', `${routeName}${guardText}`, startLine, startLine, true);
-        pushEdge(state, {
-          sourceId: callerId || state.fileNodeId,
-          targetId: `route::${routeName}`,
-          edgeType: 'EXPOSES_ROUTE',
-          weight: 1,
-        });
+        const routePath = node.arguments[0].text.trim();
+        if (routePath.startsWith('/')) {
+          const routeName = `${lowerProp.toUpperCase()} ${routePath}`;
+          const middleArgs = node.arguments.slice(1, -1).map((a) => a.getText(sf).trim());
+          const guardText =
+            middleArgs.length > 0 ? ` [guards: ${middleArgs.slice(0, 3).join(', ')}]` : '';
+          pushSymbol(state, routeName, 'route', `${routeName}${guardText}`, startLine, startLine, true);
+          pushEdge(state, {
+            sourceId: callerId || state.fileNodeId,
+            targetId: `route::${routeName}`,
+            edgeType: 'EXPOSES_ROUTE',
+            weight: 1,
+          });
 
-        // Capture route handler callback references (`app.post('/orders', createOrder)`)
-        for (let i = 1; i < node.arguments.length; i++) {
-          const arg = node.arguments[i];
-          if (arg && ts.isIdentifier(arg) && !CONTROL_FLOW_KEYWORDS.has(arg.text)) {
-            pushEdge(state, {
-              sourceId: callerId || state.fileNodeId,
-              targetId: arg.text,
-              edgeType: 'CALLS',
-              weight: 0.9,
-            });
+          // Capture route handler callback references (`app.post('/orders', createOrder)`)
+          for (let i = 1; i < node.arguments.length; i++) {
+            const arg = node.arguments[i];
+            if (arg && ts.isIdentifier(arg) && !CONTROL_FLOW_KEYWORDS.has(arg.text)) {
+              pushEdge(state, {
+                sourceId: callerId || state.fileNodeId,
+                targetId: arg.text,
+                edgeType: 'CALLS',
+                weight: 0.9,
+              });
+            }
           }
         }
       }

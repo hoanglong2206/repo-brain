@@ -360,4 +360,21 @@ public interface BillingFeignClient {
       },
     ]);
   });
+
+  it('ignores Map/Storage .get(key) lookups when extracting TS HTTP routes', async () => {
+    const extractor = new TypeScriptLanguageExtractor();
+    const res = await extractor.extract(
+      'src/settings/aiModels.ts',
+      `const cache = new Map<string, string>();
+export function getSelectedSTT() {
+  const k1 = cache.get('k1');
+  const stt = settingsStorage.get('selectedstt');
+  return { k1, stt };
+}
+`,
+    );
+
+    expect(res.symbols.some((s) => s.kind === 'route')).toBe(false);
+    expect(res.edges.some((e) => e.edgeType === 'EXPOSES_ROUTE')).toBe(false);
+  });
 });

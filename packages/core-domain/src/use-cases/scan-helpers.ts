@@ -6,7 +6,7 @@ import type {
   ImportBinding,
 } from '../ports/language-extractor.js';
 
-export const AST_CACHE_VERSION = 'v2';
+export const AST_CACHE_VERSION = 'v3';
 
 export const DEFAULT_EXCLUDE_DIRS = [
   'node_modules',

@@ -53,6 +53,25 @@ const ROUTE_NOISE_SEGMENTS = new Set([
   'external',
 ]);
 
+const GENERIC_UI_DOMAINS = new Set([
+  'src',
+  'app',
+  'apps',
+  'component',
+  'components',
+  'feature',
+  'features',
+  'screen',
+  'screens',
+  'page',
+  'pages',
+  'ui',
+  'shared',
+  'common',
+  'core',
+  'views',
+]);
+
 export function extractFeatureKey(flow: BusinessFlow): string {
   const routeMatch = /^(?:API Flow:\s*|Background Flow:\s*|Event Flow:\s*)?(?:GET|POST|PUT|DELETE|PATCH|REQUEST|CRON|EVENT)\s+([^\s]+)/i.exec(
     flow.name,
@@ -67,8 +86,33 @@ export function extractFeatureKey(flow: BusinessFlow): string {
   }
 
   if (flow.name.startsWith('UI Flow:')) {
+    const firstFile = flow.pathNodes.find(
+      (n) => !n.startsWith('route::') && !n.startsWith('db::'),
+    );
+    if (firstFile) {
+      const parts = firstFile.replace(/\\/g, '/').split('/').filter(Boolean);
+      const featuresIdx = parts.findIndex((p) => p.toLowerCase() === 'features');
+      if (featuresIdx >= 0 && parts[featuresIdx + 1]) {
+        return parts[featuresIdx + 1]!.toLowerCase();
+      }
+      const componentsIdx = parts.findIndex(
+        (p) => p.toLowerCase() === 'components' || p.toLowerCase() === 'component',
+      );
+      if (componentsIdx >= 0 && parts[componentsIdx + 1] && !parts[componentsIdx + 1]!.includes('.')) {
+        return parts[componentsIdx + 1]!.toLowerCase();
+      }
+    }
+
+    if (flow.domain && !GENERIC_UI_DOMAINS.has(flow.domain.toLowerCase())) {
+      return flow.domain.toLowerCase();
+    }
+
     const raw = flow.name.replace(/^UI Flow:\s*/i, '').trim();
-    return raw.replace(/(Screen|Page|Modal|Dialog)$/i, '').toLowerCase() || flow.domain;
+    return (
+      raw.replace(/(Props|Screen|Page|Modal|Dialog)$/i, '').toLowerCase() ||
+      flow.domain ||
+      'ui'
+    );
   }
 
   return flow.domain || 'core';

@@ -292,8 +292,10 @@ export function synthesizeDeterministic(
     if (traced.length < 2 && routeSymbols.length > 0) continue;
 
     const domain = inferDomainFromPath(entryFile.path);
+    const entrySyms = symbolsByFile.get(entryFile.path) ?? [];
     const entryName =
-      symbolsByFile.get(entryFile.path)?.find((s) => s.exported)?.name ??
+      entrySyms.find((s) => s.kind === 'component' && s.exported)?.name ??
+      entrySyms.find((s) => s.exported && s.kind !== 'interface' && s.kind !== 'type')?.name ??
       fileBaseLabel(entryFile.path);
     pushFlow({
       id: `flow_ui_${slugify(entryFile.path)}`,
