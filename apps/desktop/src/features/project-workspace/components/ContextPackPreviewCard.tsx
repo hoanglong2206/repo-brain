@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Eye, EyeOff, FileText, Lock } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Eye, EyeOff, FileText, Layers, Lock } from 'lucide-react';
 import type { ContextPackPreviewDto } from '@repo-brain/contracts';
 import { CodePreviewPanel } from '@/component/shared';
 import {
@@ -9,6 +9,11 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Tabs,
   TabsContent,
   TabsList,
@@ -27,10 +32,16 @@ export function ContextPackPreviewCard({
   onCompile,
 }: ContextPackPreviewCardProps) {
   const [showPreview, setShowPreview] = useState(false);
+  const [selectedShardName, setSelectedShardName] = useState('');
 
   const files = contextPack?.files ?? [];
   const coreFiles = files.filter((f) => !f.fileName.startsWith('features/'));
   const shardFiles = files.filter((f) => f.fileName.startsWith('features/'));
+  const activeShardIndex = Math.max(
+    0,
+    shardFiles.findIndex((f) => f.fileName === selectedShardName),
+  );
+  const activeShard = shardFiles[activeShardIndex] ?? shardFiles[0] ?? null;
   const existingCount = files.filter((f) => f.exists).length;
   const hasPreviewContent = files.some((f) => f.content.trim().length > 0);
   const allCompiled = files.length > 0 && existingCount === files.length;
@@ -146,9 +157,9 @@ export function ContextPackPreviewCard({
               </div>
             ) : null}
 
-            <Tabs defaultValue={files[0]?.fileName ?? 'BUSINESS_FLOWS.md'}>
-              <TabsList className="h-auto flex-wrap">
-                {files.map((file) => (
+            <Tabs defaultValue={coreFiles[0]?.fileName ?? 'BUSINESS_FLOWS.md'}>
+              <TabsList className="flex w-fit flex-wrap gap-1">
+                {coreFiles.map((file) => (
                   <TabsTrigger key={file.fileName} value={file.fileName} className="text-xs">
                     <span>{file.fileName}</span>
                     {!file.exists ? (
@@ -158,9 +169,15 @@ export function ContextPackPreviewCard({
                     ) : null}
                   </TabsTrigger>
                 ))}
+                {shardFiles.length > 0 ? (
+                  <TabsTrigger value="__feature_shards__" className="text-xs">
+                    <Layers className="h-3.5 w-3.5 text-indigo-400" />
+                    <span>Feature Shards ({shardFiles.length})</span>
+                  </TabsTrigger>
+                ) : null}
               </TabsList>
 
-              {files.map((file) => (
+              {coreFiles.map((file) => (
                 <TabsContent key={file.fileName} value={file.fileName}>
                   <CodePreviewPanel
                     title={file.fileName}
@@ -170,6 +187,78 @@ export function ContextPackPreviewCard({
                   />
                 </TabsContent>
               ))}
+
+              {shardFiles.length > 0 && activeShard ? (
+                <TabsContent value="__feature_shards__" className="space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2 rounded-md border border-border/70 bg-background/50 p-2">
+                    <Select
+                      value={activeShard.fileName}
+                      onValueChange={(value) => setSelectedShardName(value)}
+                    >
+                      <SelectTrigger className="h-8 max-w-sm font-mono text-xs">
+                        <SelectValue placeholder="Select feature shard" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {shardFiles.map((shard) => (
+                          <SelectItem
+                            key={shard.fileName}
+                            value={shard.fileName}
+                            className="font-mono text-xs"
+                          >
+                            {shard.fileName}
+                            {!shard.exists ? ' (Draft)' : ''}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="outline"
+                        disabled={activeShardIndex <= 0}
+                        aria-label="Previous shard"
+                        onClick={() => {
+                          const prev = shardFiles[activeShardIndex - 1];
+                          if (prev) setSelectedShardName(prev.fileName);
+                        }}
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                      </Button>
+                      <span className="px-1.5 text-[11px] tabular-nums text-muted-foreground">
+                        {activeShardIndex + 1} / {shardFiles.length}
+                      </span>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="outline"
+                        disabled={activeShardIndex >= shardFiles.length - 1}
+                        aria-label="Next shard"
+                        onClick={() => {
+                          const next = shardFiles[activeShardIndex + 1];
+                          if (next) setSelectedShardName(next.fileName);
+                        }}
+                      >
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+
+                    {!activeShard.exists ? (
+                      <Badge className="ml-auto border-amber-500/35 bg-amber-500/15 text-[10px] text-amber-300">
+                        Draft shard
+                      </Badge>
+                    ) : null}
+                  </div>
+
+                  <CodePreviewPanel
+                    title={activeShard.fileName}
+                    content={activeShard.content}
+                    emptyText="No shard content available yet."
+                    maxHeightClassName="max-h-96"
+                  />
+                </TabsContent>
+              ) : null}
             </Tabs>
           </div>
         )}
