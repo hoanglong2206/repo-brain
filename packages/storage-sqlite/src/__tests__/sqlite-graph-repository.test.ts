@@ -327,4 +327,48 @@ describe('SqliteGraphRepository', () => {
     const remaining = await repo.getBusinessFlows();
     expect(remaining.map((f) => f.id)).toEqual(['flow_billing']);
   });
+
+  it('persists and retrieves the latest SyncChangeReport per repository', async () => {
+    await repo.saveSyncReport('r1', {
+      fromSha: 'aaa',
+      toSha: 'bbb',
+      syncedAt: '2026-12-04T04:00:00.000Z',
+      headline: 'Added POST /orders',
+      summaryLines: ['Added 1 route(s): POST /orders'],
+      dominantIntent: 'feature',
+      commits: [{ sha: 'bbb', subject: 'feat: add orders', intent: 'feature' }],
+      fileChanges: [
+        {
+          filePath: 'src/orders.ts',
+          status: 'added',
+          addedSymbols: [],
+          modifiedSymbols: [],
+          removedSymbols: [],
+          addedRoutes: ['POST /orders'],
+          removedRoutes: [],
+          schemaChanges: [],
+        },
+      ],
+      affectedFlowIds: [],
+      affectedFlowNames: [],
+    });
+
+    await repo.saveSyncReport('r1', {
+      fromSha: 'bbb',
+      toSha: 'ccc',
+      syncedAt: '2026-12-04T05:00:00.000Z',
+      headline: 'Fixed logic in 1 file(s)',
+      summaryLines: ['Fixed / updated 1 existing symbol(s): createOrder'],
+      dominantIntent: 'bugfix',
+      commits: [{ sha: 'ccc', subject: 'fix: handle null discount', intent: 'bugfix' }],
+      fileChanges: [],
+      affectedFlowIds: [],
+      affectedFlowNames: [],
+    });
+
+    const latest = await repo.getLatestSyncReport('r1');
+    expect(latest?.toSha).toBe('ccc');
+    expect(latest?.dominantIntent).toBe('bugfix');
+    expect(latest?.headline).toBe('Fixed logic in 1 file(s)');
+  });
 });

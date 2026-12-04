@@ -100,6 +100,13 @@ export const technologyProfileTable = sqliteTable('technology_profile', {
   profileJson: text('profile_json').notNull(),
 });
 
+export const syncReportsTable = sqliteTable('sync_reports', {
+  id: text('id').primaryKey(),
+  repoId: text('repo_id').notNull(),
+  createdAt: text('created_at').notNull(),
+  reportJson: text('report_json').notNull(),
+});
+
 export const schema = {
   filesTable,
   symbolsTable,
@@ -111,4 +118,5 @@ export const schema = {
   syncStateTable,
   conflictsTable,
   technologyProfileTable,
+  syncReportsTable,
 };

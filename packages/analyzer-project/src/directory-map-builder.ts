@@ -2,6 +2,7 @@ import type {
   ArchitectureLayer,
   CodeEdge,
   DirectoryDependencyFlow,
+  DirectoryFileItem,
   DirectoryMap,
   DirectoryMapNode,
   DirectoryPurposeCategory,
@@ -32,6 +33,7 @@ interface MutableDirectoryNode {
   roleCounts: Map<string, number>;
   evidencePaths: string[];
   directFileNames: string[];
+  featuredFiles: Map<string, DirectoryFileItem>;
   childDirs: Set<string>;
 }
 
@@ -530,8 +532,54 @@ function createNode(path: string, parentPath: string | null): MutableDirectoryNo
     roleCounts: new Map(),
     evidencePaths: [],
     directFileNames: [],
+    featuredFiles: new Map(),
     childDirs: new Set(),
   };
+}
+
+function classifyFeaturedFileKind(
+  fileName: string,
+  roleTag?: string,
+): DirectoryFileItem['kind'] | null {
+  const lower = fileName.toLowerCase();
+  if (
+    lower.endsWith('.prisma') ||
+    lower.endsWith('.sql') ||
+    roleTag === 'db-schema'
+  ) {
+    return 'schema';
+  }
+  if (lower.endsWith('.md')) {
+    return 'doc';
+  }
+  if (
+    lower === 'package.json' ||
+    lower === 'pom.xml' ||
+    lower === 'build.gradle' ||
+    lower === 'build.gradle.kts' ||
+    lower === 'settings.gradle' ||
+    lower === 'settings.gradle.kts' ||
+    lower === 'go.mod' ||
+    lower === 'go.sum' ||
+    lower === 'pyproject.toml' ||
+    lower === 'requirements.txt' ||
+    lower === 'cargo.toml' ||
+    lower === 'turbo.json' ||
+    lower === 'bunfig.toml' ||
+    lower === 'nx.json' ||
+    lower === 'pnpm-workspace.yaml' ||
+    lower === '.env.example' ||
+    lower === '.gitignore' ||
+    /^tsconfig(?:\..+)?\.json$/.test(lower) ||
+    /^(?:vite|vitest|next|tailwind|postcss|eslint|prettier)\.config\./.test(lower) ||
+    /^application(?:-[a-z0-9_-]+)?\.(?:yml|yaml|properties)$/.test(lower) ||
+    /^bootstrap(?:-[a-z0-9_-]+)?\.(?:yml|yaml|properties)$/.test(lower) ||
+    /^docker-compose(?:\.[a-z0-9_-]+)?\.(?:yml|yaml)$/.test(lower) ||
+    /^dockerfile/i.test(lower)
+  ) {
+    return 'config';
+  }
+  return null;
 }
 
 function countRecord(counts: Map<string, number>): Record<string, number> {
@@ -790,14 +838,15 @@ function computeDirectoryDependencyFlows(
 }
 
 export class DirectoryMapBuilder {
-  build(files: FileNode[], edges: CodeEdge[] = []): DirectoryMap {
+  build(
+    files: FileNode[],
+    edges: CodeEdge[] = [],
+    extraRelativePaths: string[] = [],
+  ): DirectoryMap {
     const nodes = new Map<string, MutableDirectoryNode>([['.', createNode('.', null)]]);
 
-    for (const file of files) {
-      const segments = normalizeFilePath(file.path);
-      if (segments.length === 0) continue;
-
-      const fileName = segments[segments.length - 1] ?? '';
+    const ensureDirectoryChain = (relPath: string): string => {
+      const segments = normalizeFilePath(relPath);
       const directorySegments = segments.slice(0, -1);
       const directoryPaths = ['.'];
       for (let index = 0; index < directorySegments.length; index += 1) {
@@ -815,7 +864,22 @@ export class DirectoryMapBuilder {
         parentPath = path;
       }
 
-      const directDirectoryPath = directoryPaths[directoryPaths.length - 1] ?? '.';
+      return directoryPaths[directoryPaths.length - 1] ?? '.';
+    };
+
+    for (const file of files) {
+      const segments = normalizeFilePath(file.path);
+      if (segments.length === 0) continue;
+
+      const normalizedPath = segments.join('/');
+      const fileName = segments[segments.length - 1] ?? '';
+      const directorySegments = segments.slice(0, -1);
+      const directoryPaths = ['.'];
+      for (let index = 0; index < directorySegments.length; index += 1) {
+        directoryPaths.push(directorySegments.slice(0, index + 1).join('/'));
+      }
+
+      const directDirectoryPath = ensureDirectoryChain(normalizedPath);
       for (const path of directoryPaths) {
         const node = nodes.get(path);
         if (!node) continue;
@@ -824,7 +888,7 @@ export class DirectoryMapBuilder {
         increment(node.languageCounts, file.lang || 'unknown');
         increment(node.roleCounts, file.roleTag || 'unknown');
         if (node.evidencePaths.length < MAX_EVIDENCE_PATHS) {
-          node.evidencePaths.push(file.path.replace(/\\/g, '/'));
+          node.evidencePaths.push(normalizedPath);
         }
         if (file.isLegacy) node.legacyFileCount += 1;
       }
@@ -833,6 +897,33 @@ export class DirectoryMapBuilder {
       if (directNode) {
         directNode.directFileCount += 1;
         if (fileName) directNode.directFileNames.push(fileName);
+        const featuredKind = classifyFeaturedFileKind(fileName, file.roleTag);
+        if (featuredKind && fileName) {
+          directNode.featuredFiles.set(normalizedPath, {
+            name: fileName,
+            path: normalizedPath,
+            kind: featuredKind,
+          });
+        }
+      }
+    }
+
+    for (const extraPath of extraRelativePaths) {
+      const segments = normalizeFilePath(extraPath);
+      if (segments.length === 0) continue;
+      const normalizedPath = segments.join('/');
+      const fileName = segments[segments.length - 1] ?? '';
+      const featuredKind = classifyFeaturedFileKind(fileName);
+      if (!featuredKind || !fileName) continue;
+
+      const directDirectoryPath = ensureDirectoryChain(normalizedPath);
+      const directNode = nodes.get(directDirectoryPath);
+      if (directNode) {
+        directNode.featuredFiles.set(normalizedPath, {
+          name: fileName,
+          path: normalizedPath,
+          kind: featuredKind,
+        });
       }
     }
 
@@ -844,6 +935,9 @@ export class DirectoryMapBuilder {
       .sort((a, b) => a.path.localeCompare(b.path))
       .map((node) => {
         const classification = classifyDirectory(node);
+        const featuredFiles = [...node.featuredFiles.values()].sort(
+          (a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name),
+        );
         return {
           path: node.path,
           parentPath: node.parentPath,
@@ -858,6 +952,7 @@ export class DirectoryMapBuilder {
           languageCounts: countRecord(node.languageCounts),
           roleCounts: countRecord(node.roleCounts),
           evidencePaths: node.evidencePaths,
+          featuredFiles,
         };
       });
 

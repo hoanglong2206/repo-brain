@@ -1,4 +1,4 @@
-import { eq, inArray, or, sql } from 'drizzle-orm';
+import { desc, eq, inArray, or, sql } from 'drizzle-orm';
 import type {
   CodeEdge,
   CoChangePair,
@@ -18,6 +18,7 @@ import type {
   SubgraphTraversalResult,
   SymbolKind,
   SymbolNode,
+  SyncChangeReport,
   SyncState,
   TechnologyProfile,
   BusinessFlow,
@@ -36,6 +37,7 @@ import {
   filesTable,
   learnedRulesTable,
   symbolsTable,
+  syncReportsTable,
   syncStateTable,
   technologyProfileTable,
 } from './schema.js';
@@ -895,6 +897,40 @@ export class SqliteGraphRepository implements IGraphRepository {
         },
       })
       .run();
+  }
+
+  async saveSyncReport(repoId: string, report: SyncChangeReport): Promise<void> {
+    const id = `sync_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    this.conn.db
+      .insert(syncReportsTable)
+      .values({
+        id,
+        repoId,
+        createdAt: report.syncedAt,
+        reportJson: JSON.stringify(report),
+      })
+      .run();
+
+    const rows = this.conn.db
+      .select({ id: syncReportsTable.id })
+      .from(syncReportsTable)
+      .where(eq(syncReportsTable.repoId, repoId))
+      .orderBy(desc(syncReportsTable.createdAt))
+      .all();
+    const staleIds = rows.slice(20).map((r) => r.id);
+    if (staleIds.length > 0) {
+      this.conn.db.delete(syncReportsTable).where(inArray(syncReportsTable.id, staleIds)).run();
+    }
+  }
+
+  async getLatestSyncReport(repoId: string): Promise<SyncChangeReport | null> {
+    const row = this.conn.db
+      .select()
+      .from(syncReportsTable)
+      .where(eq(syncReportsTable.repoId, repoId))
+      .orderBy(desc(syncReportsTable.createdAt))
+      .get();
+    return row ? (JSON.parse(row.reportJson) as SyncChangeReport) : null;
   }
 
   async getTechnologyProfile(): Promise<TechnologyProfile | null> {

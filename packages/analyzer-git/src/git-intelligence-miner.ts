@@ -212,6 +212,34 @@ export class GitIntelligenceMiner implements IGitMiner {
 
     return { currentBranch, headSha, entries };
   }
+
+  async getCommitRange(
+    repoRoot: string,
+    fromSha: string | null,
+    toSha: string | null,
+  ): Promise<Array<{ sha: string; subject: string }>> {
+    if (!fromSha) return [];
+    const git = simpleGit(repoRoot);
+    const range = toSha ? `${fromSha}..${toSha}` : `${fromSha}..HEAD`;
+    try {
+      const raw = await git.raw(['log', '-n', '30', '--no-merges', '--pretty=format:%h|%s', range]);
+      return raw
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const sep = line.indexOf('|');
+          if (sep < 0) return { sha: line.slice(0, 7), subject: line };
+          return {
+            sha: line.slice(0, sep).trim(),
+            subject: line.slice(sep + 1).trim(),
+          };
+        })
+        .filter((entry) => Boolean(entry.subject));
+    } catch {
+      return [];
+    }
+  }
 }
 
 function normalizeGitPath(rawPath: string): string {

@@ -256,7 +256,7 @@ export function synthesizeDeterministic(
     flows.push(flow);
   };
 
-  // 1. Trace real call/import/implementation/DB paths starting from ALL Backend API Routes
+  // 1. Trace real call/import/implementation/DB paths starting from ALL Backend API, Cron & Event Entrypoints
   const routeSymbols = input.symbols.filter((s) => s.kind === 'route');
   for (const routeSym of routeSymbols) {
     const domain = inferDomainFromPath(routeSym.filePath);
@@ -268,21 +268,27 @@ export function synthesizeDeterministic(
     const routeNode = `route::${routeSym.name}`;
     const pathNodes = bodyNodes[0] === routeNode ? bodyNodes : [routeNode, ...bodyNodes];
 
+    const flowPrefix = routeSym.name.startsWith('CRON ')
+      ? 'Background Flow'
+      : routeSym.name.startsWith('EVENT ')
+        ? 'Event Flow'
+        : 'API Flow';
+
     pushFlow({
       id: `flow_${slugify(`${routeSym.name}_${routeSym.filePath}`)}`,
-      name: `API Flow: ${routeSym.name}`,
+      name: `${flowPrefix}: ${routeSym.name}`,
       domain,
       entryPointId: routeSym.id,
       pathNodes,
-      summary: `API ${routeSym.name} -> ${bodyNodes.join(' -> ')}`,
+      summary: `${routeSym.name} -> ${bodyNodes.join(' -> ')}`,
       verified: false,
     });
   }
 
-  // 2. Trace real UI component/screen -> hook -> service chains for Frontend / Desktop apps
+  // 2. Trace real UI component/screen -> hook -> API client -> BE controller -> service -> DB chains
   const uiEntryFiles = selectUiEntryFiles(activeFiles, symbolsByFile);
   for (const entryFile of uiEntryFiles.slice(0, 60)) {
-    const traced = traceDirectedFlowChain(entryFile.path, adjacency, activeFileMap, 5, 10);
+    const traced = traceDirectedFlowChain(entryFile.path, adjacency, activeFileMap, 7, 14);
     if (traced.length < 2 && routeSymbols.length > 0) continue;
 
     const domain = inferDomainFromPath(entryFile.path);

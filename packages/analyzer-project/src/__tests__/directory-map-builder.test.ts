@@ -143,6 +143,37 @@ describe('DirectoryMapBuilder', () => {
       ]),
     );
   });
+
+  it('attaches config and schema featuredFiles to directories without altering indexedFilesCount', () => {
+    const map = new DirectoryMapBuilder().build(
+      [
+        createFile('src/main/java/com/acme/App.java', 'java', 'module'),
+        createFile('prisma/schema.prisma', 'prisma', 'db-schema'),
+      ],
+      [],
+      ['pom.xml', 'package.json', 'src/main/resources/application.yml', 'README.md'],
+    );
+
+    expect(map.indexedFilesCount).toBe(2);
+    const rootDir = findDirectory(map.directories, '.');
+    expect(rootDir.featuredFiles).toEqual([
+      { name: 'package.json', path: 'package.json', kind: 'config' },
+      { name: 'pom.xml', path: 'pom.xml', kind: 'config' },
+      { name: 'README.md', path: 'README.md', kind: 'doc' },
+    ]);
+    const prismaDir = findDirectory(map.directories, 'prisma');
+    expect(prismaDir.featuredFiles).toEqual([
+      { name: 'schema.prisma', path: 'prisma/schema.prisma', kind: 'schema' },
+    ]);
+    const resourcesDir = findDirectory(map.directories, 'src/main/resources');
+    expect(resourcesDir.featuredFiles).toEqual([
+      {
+        name: 'application.yml',
+        path: 'src/main/resources/application.yml',
+        kind: 'config',
+      },
+    ]);
+  });
 });
 
 function createFile(path: string, lang: string, roleTag: string, isLegacy = false): FileNode {

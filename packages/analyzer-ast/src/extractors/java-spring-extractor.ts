@@ -1,4 +1,5 @@
 import type {
+  ApiCallHint,
   AstExtractionResult,
   CodeEdge,
   ILanguageExtractor,
@@ -45,6 +46,7 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
     const tableHints = new Set<string>();
     const symbolTableHints = new Map<string, Set<string>>();
     const fieldTypes = new Map<string, string>();
+    const apiCallHints: ApiCallHint[] = [];
     const fileNodeId = `${normalizedPath}::__module__`;
 
     const pushEdge = (edge: CodeEdge): void => {
@@ -73,6 +75,7 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
     let seenClassDecl = false;
     let classRoutePrefixes: string[] = [];
     let classSecurityGuards: string[] = [];
+    let isFeignClientClass = false;
 
     let annotationBuffer = '';
     let annotationParenDepth = 0;
@@ -126,6 +129,9 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
           if (tableAnnoMatch?.[1]) addHint(currentClassId ?? fileNodeId, tableAnnoMatch[1]);
         }
         if (!seenClassDecl) {
+          if (pendingAnnotations.some((a) => /^@FeignClient\b/.test(a.trim()))) {
+            isFeignClientClass = true;
+          }
           const reqMappings = extractJavaRouteAnnotations(pendingAnnotations);
           if (reqMappings.length > 0) {
             classRoutePrefixes = reqMappings.flatMap((m) => m.paths);
@@ -293,7 +299,7 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
             }
           }
 
-          // Emit Spring routes attached to this method via buffered annotations
+          // Emit Spring routes (or Feign client outbound HTTP hints) & Background/Event entrypoints
           const methodRoutes = extractJavaRouteAnnotations(pendingAnnotations);
           const prefixes = classRoutePrefixes.length > 0 ? classRoutePrefixes : [''];
           for (const routeDef of methodRoutes) {
@@ -301,6 +307,14 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
               for (const subPath of routeDef.paths) {
                 if (!subPath && !prefix) continue;
                 const combined = joinRoutePaths(prefix, subPath);
+                if (isFeignClientClass) {
+                  apiCallHints.push({
+                    callerId: methodSymId,
+                    method: routeDef.verb === 'REQUEST' ? 'GET' : routeDef.verb,
+                    urlPath: combined,
+                  });
+                  continue;
+                }
                 const routeName = `${routeDef.verb} ${combined}`;
                 const routeId = `${normalizedPath}::${routeName}`;
                 if (!seenSymbolIds.has(routeId)) {
@@ -323,6 +337,34 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
                   weight: 1,
                 });
               }
+            }
+          }
+
+          if (!isFeignClientClass) {
+            for (const bgEntry of extractJavaBackgroundEntrypoints(
+              pendingAnnotations,
+              candidateName,
+            )) {
+              const entryId = `${normalizedPath}::${bgEntry}`;
+              if (!seenSymbolIds.has(entryId)) {
+                seenSymbolIds.add(entryId);
+                symbols.push({
+                  id: entryId,
+                  filePath: normalizedPath,
+                  name: bgEntry,
+                  kind: 'route',
+                  signature: `${bgEntry}${guardSuffix}`.slice(0, 240),
+                  startLine: stmtLine,
+                  endLine: stmtLine,
+                  exported: true,
+                });
+              }
+              pushEdge({
+                sourceId: methodSymId,
+                targetId: `route::${bgEntry}`,
+                edgeType: 'EXPOSES_ROUTE',
+                weight: 1,
+              });
             }
           }
 
@@ -407,8 +449,34 @@ export class JavaSpringLanguageExtractor implements ILanguageExtractor {
       tableHints: [...tableHints],
       symbolTableHints: symbolTableHintsRecord,
       patternTags,
+      apiCallHints,
     };
   }
+}
+
+function extractJavaBackgroundEntrypoints(annotations: string[], methodName: string): string[] {
+  const entries: string[] = [];
+  for (const anno of annotations) {
+    const trimmed = anno.trim();
+    if (/^@Scheduled\b/.test(trimmed)) {
+      entries.push(`CRON ${methodName}`);
+      continue;
+    }
+    const mqMatch =
+      /^@(KafkaListener|RabbitListener|JmsListener)\s*\(([^)]*)\)/.exec(trimmed);
+    if (mqMatch?.[2]) {
+      const targetMatch =
+        /(?:topics|queues|destination|value)\s*=\s*(?:\{\s*)?["']([^"']+)["']/.exec(mqMatch[2]) ??
+        /["']([^"']+)["']/.exec(mqMatch[2]);
+      const channel = targetMatch?.[1] ?? methodName;
+      entries.push(`EVENT ${channel}`);
+      continue;
+    }
+    if (/^@EventListener\b/.test(trimmed)) {
+      entries.push(`EVENT ${methodName}`);
+    }
+  }
+  return entries;
 }
 
 interface ParsedJavaRoute {

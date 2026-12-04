@@ -1,6 +1,7 @@
 import { posix as pathPosix } from 'node:path';
 import ts from 'typescript';
 import type {
+  ApiCallHint,
   AstExtractionResult,
   CodeEdge,
   ILanguageExtractor,
@@ -28,6 +29,8 @@ const CONTROL_FLOW_KEYWORDS = new Set([
 ]);
 
 const HTTP_VERBS = new Set(['get', 'post', 'put', 'patch', 'delete', 'route', 'all']);
+const HTTP_CLIENT_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete']);
+const HTTP_CLIENT_OBJECT_RE = /(?:^|\.)(?:axios|daemonAxios|http|httpClient|api|apiClient|client|request)$/i;
 const NEST_ROUTE_DECORATORS = new Map<string, string>([
   ['Get', 'GET'],
   ['Post', 'POST'],
@@ -51,6 +54,7 @@ interface ExtractionState {
   reExports: Set<string>;
   fileTableHints: Set<string>;
   symbolTableHints: Map<string, Set<string>>;
+  apiCallHints: ApiCallHint[];
 }
 
 export class TypeScriptLanguageExtractor implements ILanguageExtractor {
@@ -85,6 +89,7 @@ export class TypeScriptLanguageExtractor implements ILanguageExtractor {
       reExports: new Set<string>(),
       fileTableHints: new Set<string>(),
       symbolTableHints: new Map<string, Set<string>>(),
+      apiCallHints: [],
     };
 
     visitTopLevelStatements(sourceFile, state);
@@ -115,6 +120,7 @@ export class TypeScriptLanguageExtractor implements ILanguageExtractor {
       tableHints: [...state.fileTableHints],
       symbolTableHints: symbolTableHintsRecord,
       patternTags: detectTsPatternTags(normalizedPath, content, state.imports),
+      apiCallHints: state.apiCallHints,
     };
   }
 }
@@ -559,6 +565,33 @@ function registerNestMethodRoutes(
   for (const dec of decorators) {
     if (!ts.isCallExpression(dec.expression)) continue;
     const decName = dec.expression.expression.getText(sf).split('.').pop() ?? '';
+    if (decName === 'Cron' || decName === 'Interval') {
+      const arg = dec.expression.arguments[0];
+      const exprText = arg && ts.isStringLiteralLike(arg) ? arg.text : method.name.getText(sf);
+      const cronName = `CRON ${exprText}`;
+      pushSymbol(state, cronName, 'route', cronName, startLine, startLine, true);
+      pushEdge(state, {
+        sourceId: methodSymbolId,
+        targetId: `route::${cronName}`,
+        edgeType: 'EXPOSES_ROUTE',
+        weight: 1,
+      });
+      continue;
+    }
+    if (decName === 'SubscribeMessage') {
+      const arg = dec.expression.arguments[0];
+      const evtText = arg && ts.isStringLiteralLike(arg) ? arg.text : method.name.getText(sf);
+      const evtName = `EVENT ${evtText}`;
+      pushSymbol(state, evtName, 'route', evtName, startLine, startLine, true);
+      pushEdge(state, {
+        sourceId: methodSymbolId,
+        targetId: `route::${evtName}`,
+        edgeType: 'EXPOSES_ROUTE',
+        weight: 1,
+      });
+      continue;
+    }
+
     const verb = NEST_ROUTE_DECORATORS.get(decName);
     if (!verb) continue;
 
@@ -651,9 +684,23 @@ function handleCallExpression(
       addTableHint(state, callerId, node.arguments[0].text);
     }
 
-    // Express/Fastify/Hono routes: app.get('/orders', handler)
+    // Express/Fastify/Hono routes vs HTTP Client calls (`axios.get`, `daemonAxios.post`, etc.)
     const lowerProp = propName.toLowerCase();
-    if (HTTP_VERBS.has(lowerProp) && lowerProp !== 'all') {
+    const receiverText = node.expression.expression.getText(sf).trim();
+    const isHttpClientCall =
+      HTTP_CLIENT_METHODS.has(lowerProp) && HTTP_CLIENT_OBJECT_RE.test(receiverText);
+    if (isHttpClientCall && node.arguments[0]) {
+      const clientUrl = extractNormalizedClientUrl(node.arguments[0]);
+      if (clientUrl) {
+        state.apiCallHints.push({
+          callerId: callerId || state.fileNodeId,
+          method: lowerProp.toUpperCase(),
+          urlPath: clientUrl,
+        });
+      }
+    }
+
+    if (HTTP_VERBS.has(lowerProp) && lowerProp !== 'all' && !isHttpClientCall) {
       if (lowerProp === 'route' && node.arguments[0] && ts.isObjectLiteralExpression(node.arguments[0])) {
         registerObjectRouteOption(node.arguments[0], callerId, startLine, sf, state);
       } else if (node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
@@ -683,6 +730,19 @@ function handleCallExpression(
           }
         }
       }
+    }
+  }
+
+  // Global `fetch(url, { method })` HTTP client detection
+  if (calleeText === 'fetch' && node.arguments[0]) {
+    const fetchUrl = extractNormalizedClientUrl(node.arguments[0]);
+    if (fetchUrl) {
+      const fetchMethod = extractFetchMethodOption(node.arguments[1], sf);
+      state.apiCallHints.push({
+        callerId: callerId || state.fileNodeId,
+        method: fetchMethod,
+        urlPath: fetchUrl,
+      });
     }
   }
 
@@ -753,6 +813,32 @@ function joinRoutePaths(prefix: string, subPath: string): string {
   if (!cleanSub) return cleanPrefix.startsWith('/') ? cleanPrefix : `/${cleanPrefix}`;
   const joined = `${cleanPrefix}/${cleanSub}`.replace(/\/+/g, '/');
   return joined.startsWith('/') ? joined : `/${joined}`;
+}
+
+function extractNormalizedClientUrl(arg: ts.Expression): string | null {
+  const raw = ts.isStringLiteralLike(arg)
+    ? arg.text.trim()
+    : ts.isTemplateExpression(arg)
+      ? [arg.head.text, ...arg.templateSpans.map(() => '/:param')].join('')
+      : '';
+
+  if (!raw) return null;
+  const withoutOrigin = raw.replace(/^https?:\/\/[^/]+/i, '');
+  const withoutQuery = withoutOrigin.split('?')[0] ?? withoutOrigin;
+  if (!withoutQuery.startsWith('/')) return null;
+  return withoutQuery.replace(/\/+/g, '/');
+}
+
+function extractFetchMethodOption(arg: ts.Expression | undefined, sf: ts.SourceFile): string {
+  if (!arg || !ts.isObjectLiteralExpression(arg)) return 'GET';
+  for (const prop of arg.properties) {
+    if (!ts.isPropertyAssignment(prop)) continue;
+    const key = prop.name.getText(sf).replace(/['"`]/g, '').toLowerCase();
+    if (key === 'method' && ts.isStringLiteralLike(prop.initializer)) {
+      return prop.initializer.text.trim().toUpperCase() || 'GET';
+    }
+  }
+  return 'GET';
 }
 
 function detectTsPatternTags(filePath: string, content: string, imports: string[]): string[] {

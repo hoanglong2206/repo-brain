@@ -129,6 +129,15 @@ CREATE TABLE IF NOT EXISTS technology_profile (
   profile_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS sync_reports (
+  id TEXT PRIMARY KEY,
+  repo_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  report_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_reports_repo_created ON sync_reports(repo_id, created_at);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts USING fts5(
   symbol_id UNINDEXED,
   file_path,

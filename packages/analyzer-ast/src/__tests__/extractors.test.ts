@@ -288,4 +288,76 @@ public class SecureController {
     expect(routeSym?.signature).toContain('@PreAuthorize');
     expect(routeSym?.signature).toContain('@Transactional');
   });
+
+  it('extracts TS HTTP client apiCallHints (axios/fetch) and Nest @Cron entrypoints', async () => {
+    const extractor = new TypeScriptLanguageExtractor();
+    const res = await extractor.extract(
+      'apps/web/src/services/order-api.ts',
+      `import axios from 'axios';
+
+export async function createOrder(payload: unknown) {
+  return axios.post('/v1/orders', payload);
+}
+
+export async function loadOrder(id: string) {
+  return fetch(\`/v1/orders/\${id}\`, { method: 'GET' });
+}
+`,
+    );
+
+    expect(res.apiCallHints).toEqual([
+      {
+        callerId: 'apps/web/src/services/order-api.ts::createOrder',
+        method: 'POST',
+        urlPath: '/v1/orders',
+      },
+      {
+        callerId: 'apps/web/src/services/order-api.ts::loadOrder',
+        method: 'GET',
+        urlPath: '/v1/orders/:param',
+      },
+    ]);
+  });
+
+  it('captures Java @Scheduled, @KafkaListener entrypoints and @FeignClient outbound apiCallHints', async () => {
+    const extractor = new JavaSpringLanguageExtractor();
+    const jobRes = await extractor.extract(
+      'src/main/java/com/example/OrderSyncJob.java',
+      `package com.example;
+@Component
+public class OrderSyncJob {
+  @Scheduled(cron = "0 * * * * *")
+  public void reconcileOrders() {}
+
+  @KafkaListener(topics = "orders.created")
+  public void onOrderCreated(String payload) {}
+}
+`,
+    );
+
+    expect(jobRes.symbols.filter((s) => s.kind === 'route').map((s) => s.name)).toEqual([
+      'CRON reconcileOrders',
+      'EVENT orders.created',
+    ]);
+
+    const feignRes = await extractor.extract(
+      'src/main/java/com/example/BillingFeignClient.java',
+      `package com.example;
+@FeignClient(name = "billing-service")
+public interface BillingFeignClient {
+  @PostMapping("/v1/billing/charge")
+  void charge();
+}
+`,
+    );
+
+    expect(feignRes.symbols.some((s) => s.kind === 'route')).toBe(false);
+    expect(feignRes.apiCallHints).toEqual([
+      {
+        callerId: 'src/main/java/com/example/BillingFeignClient.java::charge',
+        method: 'POST',
+        urlPath: '/v1/billing/charge',
+      },
+    ]);
+  });
 });
