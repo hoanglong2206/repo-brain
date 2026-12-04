@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -255,5 +256,171 @@ describe('SharedContextCompiler', () => {
     expect(flowsMd).toContain('db::orders');
     expect(flowsMd).toContain('Key Public Signatures & Guards');
     expect(flowsMd).toContain('createOrderRoute(req: OrderReq)');
+  });
+
+  it('previews all 3 Context Pack artifacts in memory without creating files on disk', async () => {
+    const projectRoot = await mkdtemp(join(tmpdir(), 'repo-brain-preview-'));
+    tempDirs.push(projectRoot);
+
+    const compiler = new SharedContextCompiler();
+    const preview = await compiler.preview({
+      projectRoot,
+      projectName: 'preview-service',
+      architectureOverview: 'Read-only dry-run architecture preview.',
+      domainGlossary: {},
+      namingRules: [],
+      legacyIgnore: [],
+      conflictsResolved: 0,
+      gitRules: {
+        branchPatterns: ['feat/<slug>'],
+        commitMessageRegex: '^(feat|fix): .+$',
+        commitTypes: ['feat', 'fix'],
+        prChecklist: [],
+      },
+      exemplars: [],
+      verificationProfiles: [],
+      approvedLearnedRules: [],
+      businessFlows: [],
+      dbEntitiesCount: 0,
+      dbEntities: [],
+      files: [],
+      symbols: [],
+      edges: [],
+      filesCount: 0,
+      symbolsCount: 0,
+    });
+
+    expect(preview.files.map((f) => f.fileName)).toEqual([
+      'BUSINESS_FLOWS.md',
+      'PROJECT_SPEC.json',
+      'DB_SCHEMA.json',
+    ]);
+    expect(preview.files.every((f) => f.content.trim().length > 0)).toBe(true);
+    expect(existsSync(join(projectRoot, '.repo-brain', 'shared'))).toBe(false);
+  });
+
+  it('clusters repeated canonical flows and emits sharded feature docs when exceeding 20 flows', async () => {
+    const projectRoot = await mkdtemp(join(tmpdir(), 'repo-brain-shards-'));
+    tempDirs.push(projectRoot);
+
+    const manyOrderFlows = Array.from({ length: 18 }, (_, i) => ({
+      id: `flow_orders_${i}`,
+      name: `API Flow: GET /v1/orders/item-${i}`,
+      domain: 'orders',
+      entryPointId: 'src/orders/order-controller.ts::handleOrder',
+      pathNodes: [
+        `route::GET /v1/orders/item-${i}`,
+        'src/orders/order-controller.ts',
+        'src/orders/order-service.ts',
+        'db::orders',
+      ],
+      summary: 'Standard order handler.',
+      verified: false,
+    }));
+
+    const billingFlows = Array.from({ length: 4 }, (_, i) => ({
+      id: `flow_billing_${i}`,
+      name: `API Flow: POST /v1/billing/tx-${i}`,
+      domain: 'billing',
+      entryPointId: null,
+      pathNodes: [
+        `route::POST /v1/billing/tx-${i}`,
+        'src/billing/billing-controller.ts',
+        'src/billing/billing-service.ts',
+        'db::invoices',
+      ],
+      summary: 'Billing tx.',
+      verified: false,
+    }));
+
+    const compiler = new SharedContextCompiler();
+    const compileRes = await compiler.compile({
+      projectRoot,
+      projectName: 'large-monolith',
+      architectureOverview: 'Large multi-module system.',
+      domainGlossary: {},
+      namingRules: [],
+      legacyIgnore: ['src/legacy/old.ts'],
+      conflictsResolved: 0,
+      gitRules: {
+        branchPatterns: ['feat/<slug>'],
+        commitMessageRegex: '^feat:',
+        commitTypes: ['feat'],
+        prChecklist: [],
+      },
+      exemplars: [],
+      verificationProfiles: [],
+      approvedLearnedRules: [],
+      businessFlows: [...manyOrderFlows, ...billingFlows],
+      dbEntitiesCount: 0,
+      dbEntities: [],
+      files: [
+        {
+          path: 'src/orders/order-service.ts',
+          lang: 'typescript',
+          contentHash: 'h1',
+          roleTag: 'service',
+          isLegacy: false,
+          hotspotScore: 0.48,
+          updatedAt: '2026-12-04T00:00:00.000Z',
+        },
+        {
+          path: 'src/orders/__tests__/order-service.test.ts',
+          lang: 'typescript',
+          contentHash: 'ht',
+          roleTag: 'test',
+          isLegacy: false,
+          hotspotScore: 0,
+          updatedAt: '2026-12-04T00:00:00.000Z',
+        },
+      ],
+      symbols: [
+        {
+          id: 'src/orders/order-controller.ts::handleOrder',
+          filePath: 'src/orders/order-controller.ts',
+          name: 'handleOrder',
+          kind: 'function',
+          signature: 'function handleOrder()',
+          startLine: 12,
+          endLine: 34,
+          exported: true,
+        },
+      ],
+      edges: [],
+      latestSyncReport: {
+        fromSha: 'aaa111',
+        toSha: 'bbb222',
+        syncedAt: '2026-12-04T05:00:00.000Z',
+        headline: 'Fixed logic in order-service.ts',
+        summaryLines: ['Fixed / updated 1 existing symbol(s): applyDiscount'],
+        dominantIntent: 'bugfix',
+        commits: [{ sha: 'bbb222', subject: 'fix: discount edge case', intent: 'bugfix' }],
+        fileChanges: [],
+        affectedFlowIds: [],
+        affectedFlowNames: [],
+      },
+      filesCount: 2,
+      symbolsCount: 1,
+    });
+
+    expect(compileRes.generatedFiles).toEqual([
+      'BUSINESS_FLOWS.md',
+      'PROJECT_SPEC.json',
+      'DB_SCHEMA.json',
+      'features/orders.md',
+      'features/billing.md',
+    ]);
+
+    const sharedDir = join(projectRoot, '.repo-brain', 'shared');
+    const routerMd = await readFile(join(sharedDir, 'BUSINESS_FLOWS.md'), 'utf8');
+    expect(routerMd).toContain('Sharded mode (2 feature files in `features/`)');
+    expect(routerMd).toContain('Canonical Flow (18 entrypoints)');
+    expect(routerMd).toContain('## 6. Recent Sync Changes');
+    expect(routerMd).toContain('Fixed logic in order-service.ts');
+
+    const ordersShard = await readFile(join(sharedDir, 'features', 'orders.md'), 'utf8');
+    expect(ordersShard).toContain('order-controller.ts::handleOrder (L12-34)');
+    expect(ordersShard).toContain('order-service.test.ts');
+    expect(ordersShard).toContain('order-service.ts` (0.48)');
   });
 });
