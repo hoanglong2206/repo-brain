@@ -1,3 +1,4 @@
+import { Activity } from 'lucide-react';
 import { Badge, Tooltip, TooltipContent, TooltipTrigger } from '@/component/ui';
 import { useDaemonHealth } from '@/hooks';
 import { useDesktopStore } from '@/stores';
@@ -13,35 +14,38 @@ export function DaemonStatusPanel({ collapsed = false }: DaemonStatusPanelProps)
   if (collapsed) {
     const isConnected = healthQuery.isSuccess;
     return (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <div className="flex w-full cursor-default flex-col items-center gap-1.5 rounded-lg border border-border bg-card/60 p-2">
-            <span
-              className={`h-2.5 w-2.5 rounded-full ${
+      <div className="flex w-full justify-center border-t border-border/60 pt-3">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <div
+              aria-label={`Daemon ${isConnected ? 'Connected' : 'Offline'}`}
+              className={`relative flex h-9 w-9 cursor-default items-center justify-center rounded-xl border transition ${
                 isConnected
-                  ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]'
-                  : 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.7)]'
+                  ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-400'
+                  : 'border-rose-500/35 bg-rose-500/10 text-rose-400'
               }`}
-            />
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                wsConnected ? 'bg-indigo-400' : 'bg-amber-400 animate-pulse'
-              }`}
-            />
-          </div>
-        </TooltipTrigger>
-        <TooltipContent side="right" className="space-y-1">
-          <div className="font-semibold">
-            Daemon: {isConnected ? 'Connected' : 'Offline'}
-          </div>
-          <div className="text-muted-foreground">
-            WebSocket: {wsConnected ? 'Live' : 'Reconnecting'}
-          </div>
-          {healthQuery.data ? (
-            <div className="text-muted-foreground">Mode: {healthQuery.data.llmMode}</div>
-          ) : null}
-        </TooltipContent>
-      </Tooltip>
+            >
+              <Activity className="h-4 w-4" />
+              <span
+                className={`absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-background ${
+                  wsConnected ? 'bg-indigo-400' : 'animate-pulse bg-amber-400'
+                }`}
+              />
+            </div>
+          </TooltipTrigger>
+          <TooltipContent side="right" className="space-y-1">
+            <div className="font-semibold">
+              Daemon: {isConnected ? 'Connected' : 'Offline'}
+            </div>
+            <div className="text-muted-foreground">
+              WebSocket: {wsConnected ? 'Live' : 'Reconnecting'}
+            </div>
+            {healthQuery.data ? (
+              <div className="text-muted-foreground">Mode: {healthQuery.data.llmMode}</div>
+            ) : null}
+          </TooltipContent>
+        </Tooltip>
+      </div>
     );
   }
 

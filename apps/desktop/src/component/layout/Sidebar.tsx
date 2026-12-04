@@ -36,8 +36,11 @@ export function Sidebar({
     <button
       type="button"
       onClick={onOpenScanModal}
-      className={`flex w-full cursor-pointer items-center rounded-lg bg-primary text-sm font-medium text-primary-foreground shadow-sm transition hover:bg-primary/90 active:scale-[0.98] ${
-        collapsed ? 'justify-center p-2.5' : 'gap-2 px-3 py-2'
+      aria-label="Scan Repository"
+      className={`flex cursor-pointer items-center bg-primary text-sm font-medium text-primary-foreground shadow-[0_2px_12px_rgba(99,102,241,0.35)] transition hover:bg-primary/90 active:scale-[0.97] ${
+        collapsed
+          ? 'mx-auto h-9 w-9 justify-center rounded-xl'
+          : 'w-full gap-2 rounded-lg px-3 py-2'
       }`}
     >
       <Plus className="h-4 w-4 shrink-0" />
@@ -48,12 +51,12 @@ export function Sidebar({
   return (
     <aside
       className={`flex h-full shrink-0 flex-col justify-between border-r border-border bg-background/95 transition-[width,padding] duration-200 ${
-        collapsed ? 'w-[68px] items-center px-2.5 py-4' : 'w-64 p-4'
+        collapsed ? 'w-[64px] items-center px-2 py-3.5' : 'w-64 p-4'
       }`}
     >
-      <div className="w-full space-y-5">
+      <div className={`w-full ${collapsed ? 'space-y-3.5' : 'space-y-5'}`}>
         <div className={`flex items-center gap-2.5 ${collapsed ? 'justify-center' : 'px-1'}`}>
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-sm">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-[0_2px_14px_rgba(99,102,241,0.35)]">
             <Brain className="h-5 w-5" />
           </div>
           {!collapsed ? (
@@ -66,7 +69,7 @@ export function Sidebar({
           ) : null}
         </div>
 
-        <div>
+        <div className="flex justify-center">
           {collapsed ? (
             <Tooltip>
               <TooltipTrigger asChild>{scanButton}</TooltipTrigger>
@@ -77,7 +80,13 @@ export function Sidebar({
           )}
         </div>
 
-        <nav className="w-full space-y-1.5 border-t border-border/70 pt-4">
+        <nav
+          className={
+            collapsed
+              ? 'mx-auto flex w-full flex-col items-center space-y-1.5 border-t border-border/60 pt-3.5'
+              : 'w-full space-y-1.5 border-t border-border/70 pt-4'
+          }
+        >
           {routes.map((route) => {
             const Icon = ROUTE_ICONS[route.id];
             const isActive =
@@ -86,15 +95,22 @@ export function Sidebar({
               <button
                 key={route.id}
                 type="button"
+                aria-label={route.label}
+                aria-current={isActive ? 'page' : undefined}
                 onClick={() => onSelectRoute(route.id)}
-                className={`flex w-full cursor-pointer items-center rounded-lg border text-sm font-medium transition ${
-                  collapsed ? 'justify-center p-2.5' : 'gap-2.5 px-3 py-2'
+                className={`relative flex cursor-pointer items-center border text-sm font-medium transition ${
+                  collapsed
+                    ? 'mx-auto h-9 w-9 justify-center rounded-xl'
+                    : 'w-full gap-2.5 rounded-lg px-3 py-2'
                 } ${
                   isActive
-                    ? 'border-indigo-500/40 bg-indigo-600/20 text-indigo-300'
-                    : 'border-transparent text-muted-foreground hover:bg-accent hover:text-foreground'
+                    ? 'border-indigo-500/45 bg-indigo-500/15 text-indigo-300 shadow-[inset_0_1px_0_rgba(129,140,248,0.18)]'
+                    : 'border-transparent text-muted-foreground hover:bg-accent/80 hover:text-foreground'
                 }`}
               >
+                {collapsed && isActive ? (
+                  <span className="absolute -left-2 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-r-full bg-indigo-400" />
+                ) : null}
                 <Icon className="h-4 w-4 shrink-0" />
                 {!collapsed ? <span className="truncate">{route.label}</span> : null}
               </button>
