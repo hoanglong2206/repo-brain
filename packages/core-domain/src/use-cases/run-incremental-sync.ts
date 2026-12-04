@@ -1,4 +1,11 @@
-import type { CodeEdge, DbEntity, FileNode, SymbolNode, SyncState } from '../entities/graph.js';
+import type {
+  CodeEdge,
+  DbEntity,
+  FileNode,
+  SymbolNode,
+  SyncChangeReport,
+  SyncState,
+} from '../entities/graph.js';
 import { domainError, err, ok, type Result } from '../entities/result.js';
 import type { IDbExtractor } from '../ports/db-extractor.js';
 import type { GitDiffEntry, IGitMiner } from '../ports/git-miner.js';
@@ -14,6 +21,7 @@ import {
   extractSingleFile,
   mergeDbEntities,
 } from './scan-helpers.js';
+import { buildSyncChangeReport } from './sync-change-analyzer.js';
 
 function normalizePosixPath(filePath: string): string {
   return filePath.replace(/\\/g, '/').replace(/^\.\//, '');
@@ -146,6 +154,7 @@ export interface RunIncrementalSyncOutput {
   fromSha: string | null;
   toSha: string | null;
   durationMs: number;
+  changeReport?: SyncChangeReport | null;
 }
 
 export class RunIncrementalSyncUseCase {
@@ -426,11 +435,12 @@ export class RunIncrementalSyncUseCase {
         }
       }
 
+      const syncedAt = new Date().toISOString();
       const updatedState: SyncState = {
         repoId: input.repoId,
         currentBranch: diff.currentBranch,
         lastIndexedSha: diff.headSha,
-        lastSyncedAt: new Date().toISOString(),
+        lastSyncedAt: syncedAt,
       };
       const technologyProfile = await this.projectProfiler.analyzeProject(
         input.projectRoot,
@@ -438,6 +448,28 @@ export class RunIncrementalSyncUseCase {
       );
       await this.graphRepository.saveTechnologyProfile(technologyProfile);
       await this.graphRepository.saveSyncState(updatedState);
+
+      const [commits, allFlows] = await Promise.all([
+        !hasOverridePaths && this.gitMiner.getCommitRange
+          ? this.gitMiner.getCommitRange(input.projectRoot, syncState.lastIndexedSha, diff.headSha)
+          : Promise.resolve([]),
+        this.graphRepository.getBusinessFlows(),
+      ]);
+
+      const changeReport = buildSyncChangeReport({
+        fromSha: syncState.lastIndexedSha,
+        toSha: diff.headSha,
+        syncedAt,
+        diffEntries: diff.entries,
+        commits,
+        beforeSymbols,
+        afterSymbols,
+        beforeDbEntities,
+        afterDbEntities,
+        businessFlows: allFlows,
+      });
+
+      await this.graphRepository.saveSyncReport?.(input.repoId, changeReport);
 
       return ok({
         repoId: input.repoId,
@@ -449,6 +481,7 @@ export class RunIncrementalSyncUseCase {
         fromSha: syncState.lastIndexedSha,
         toSha: diff.headSha,
         durationMs: Date.now() - startMs,
+        changeReport,
       });
     } catch (cause) {
       return err(

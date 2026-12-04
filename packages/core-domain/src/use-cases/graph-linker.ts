@@ -1,5 +1,5 @@
 import type { CodeEdge, DbEntity, FileNode, SymbolNode } from '../entities/graph.js';
-import type { ImportBinding } from '../ports/language-extractor.js';
+import type { ApiCallHint, ImportBinding } from '../ports/language-extractor.js';
 
 export interface FileLinkMetadata {
   imports: string[];
@@ -7,6 +7,7 @@ export interface FileLinkMetadata {
   reExports?: string[];
   tableHints: string[];
   symbolTableHints?: Record<string, string[]>;
+  apiCallHints?: ApiCallHint[];
 }
 
 export interface LinkCrossFileGraphInput {
@@ -333,7 +334,123 @@ export function linkCrossFileGraph(input: LinkCrossFileGraphInput): CodeEdge[] {
     }
   }
 
+  // Link Frontend / HTTP Client calls (apiCallHints) directly to exposed Backend routes (`CALLS`)
+  const routeTargets = buildExposedRouteTargets(input.symbols, resolvedEdges);
+  if (routeTargets.length > 0) {
+    for (const file of input.files) {
+      const normFile = normalizePosix(file.path);
+      const meta = input.fileMetaMap.get(normFile);
+      if (!meta?.apiCallHints || meta.apiCallHints.length === 0) continue;
+
+      for (const callHint of meta.apiCallHints) {
+        const matchedTargetId = matchExposedRouteTarget(
+          callHint.method,
+          callHint.urlPath,
+          routeTargets,
+        );
+        if (matchedTargetId && matchedTargetId !== callHint.callerId) {
+          pushEdge({
+            sourceId: callHint.callerId,
+            targetId: matchedTargetId,
+            edgeType: 'CALLS',
+            weight: 0.92,
+          });
+        }
+      }
+    }
+  }
+
   return resolvedEdges;
+}
+
+interface ExposedRouteTarget {
+  method: string;
+  segments: string[];
+  targetSymbolId: string;
+}
+
+function splitUrlSegments(rawPath: string): string[] {
+  return rawPath
+    .split('?')[0]!
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function isWildcardSegment(segment: string): boolean {
+  return (
+    segment.startsWith(':') ||
+    (segment.startsWith('{') && segment.endsWith('}')) ||
+    segment === '*'
+  );
+}
+
+function buildExposedRouteTargets(
+  symbols: SymbolNode[],
+  edges: CodeEdge[],
+): ExposedRouteTarget[] {
+  const handlerByRouteNode = new Map<string, string>();
+  for (const edge of edges) {
+    if (edge.edgeType === 'EXPOSES_ROUTE' && edge.targetId.startsWith('route::')) {
+      handlerByRouteNode.set(edge.targetId, edge.sourceId);
+    }
+  }
+
+  const targets: ExposedRouteTarget[] = [];
+  for (const sym of symbols) {
+    if (sym.kind !== 'route') continue;
+    const match = /^(GET|POST|PUT|PATCH|DELETE|REQUEST)\s+(.+)$/i.exec(sym.name.trim());
+    if (!match?.[1] || !match[2]) continue;
+
+    const method = match[1].toUpperCase();
+    const segments = splitUrlSegments(match[2]);
+    if (segments.length === 0) continue;
+
+    const handlerId = handlerByRouteNode.get(`route::${sym.name}`) ?? sym.id;
+    targets.push({ method, segments, targetSymbolId: handlerId });
+  }
+  return targets;
+}
+
+function matchExposedRouteTarget(
+  clientMethod: string,
+  clientPath: string,
+  targets: ExposedRouteTarget[],
+): string | null {
+  const reqMethod = clientMethod.toUpperCase();
+  const reqSegments = splitUrlSegments(clientPath);
+  if (reqSegments.length === 0) return null;
+
+  const matchesSegments = (a: string[], b: string[]): boolean => {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      const segA = a[i]!;
+      const segB = b[i]!;
+      if (isWildcardSegment(segA) || isWildcardSegment(segB)) continue;
+      if (segA.toLowerCase() !== segB.toLowerCase()) return false;
+    }
+    return true;
+  };
+
+  for (const target of targets) {
+    if (target.method !== 'REQUEST' && target.method !== reqMethod) continue;
+    if (matchesSegments(reqSegments, target.segments)) {
+      return target.targetSymbolId;
+    }
+  }
+
+  // Fallback allowing optional `/api` prefix mismatch between FE client & BE router
+  const stripApiPrefix = (segs: string[]): string[] =>
+    segs[0]?.toLowerCase() === 'api' ? segs.slice(1) : segs;
+  const reqStripped = stripApiPrefix(reqSegments);
+  for (const target of targets) {
+    if (target.method !== 'REQUEST' && target.method !== reqMethod) continue;
+    if (matchesSegments(reqStripped, stripApiPrefix(target.segments))) {
+      return target.targetSymbolId;
+    }
+  }
+
+  return null;
 }
 
 function extractFileFromNodeId(nodeId: string): string | null {

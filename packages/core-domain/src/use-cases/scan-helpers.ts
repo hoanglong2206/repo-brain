@@ -1,6 +1,12 @@
 import type { CodeEdge, DbEntity, FileNode, SymbolNode } from '../entities/graph.js';
 import type { IDbExtractor } from '../ports/db-extractor.js';
-import type { ILanguageExtractor, ImportBinding } from '../ports/language-extractor.js';
+import type {
+  ApiCallHint,
+  ILanguageExtractor,
+  ImportBinding,
+} from '../ports/language-extractor.js';
+
+export const AST_CACHE_VERSION = 'v2';
 
 export const DEFAULT_EXCLUDE_DIRS = [
   'node_modules',
@@ -30,6 +36,7 @@ export interface FileExtractionBundle {
   tableHints: string[];
   symbolTableHints: Record<string, string[]>;
   patternTags: string[];
+  apiCallHints?: ApiCallHint[];
 }
 
 export async function extractSingleFile(params: {
@@ -64,6 +71,7 @@ export async function extractSingleFile(params: {
   let tableHints: string[] = [];
   let symbolTableHints: Record<string, string[]> = {};
   let patternTags: string[] = [];
+  let apiCallHints: ApiCallHint[] = [];
 
   for (const extractor of languageExtractors) {
     if (extractor.supportsFile(relativePath)) {
@@ -80,6 +88,7 @@ export async function extractSingleFile(params: {
       tableHints = result.tableHints ?? [];
       symbolTableHints = result.symbolTableHints ?? {};
       patternTags = result.patternTags ?? [];
+      apiCallHints = result.apiCallHints ?? [];
       break;
     }
   }
@@ -113,6 +122,7 @@ export async function extractSingleFile(params: {
     tableHints,
     symbolTableHints,
     patternTags,
+    apiCallHints,
   };
 }
 

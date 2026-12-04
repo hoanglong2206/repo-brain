@@ -7,11 +7,13 @@ import type {
   SyncState,
 } from '../entities/graph.js';
 import type { TechnologyProfile } from '../entities/technology-profile.js';
+import type { DirectoryMap } from '../entities/directory-map.js';
 import type {
   BusinessFlow,
   ExemplarItem,
   GitRulesSummary,
   NamingConventionRule,
+  ProjectConventionsSummary,
   VerificationProfileItem,
 } from '../entities/knowledge.js';
 import { domainError, err, ok, type Result } from '../entities/result.js';
@@ -21,13 +23,28 @@ import type { IGraphRepository } from '../ports/graph-repository.js';
 import type { ILanguageExtractor } from '../ports/language-extractor.js';
 import type { ILlmSynthesizer, LlmMode } from '../ports/llm-synthesizer.js';
 import type { IProjectProfiler } from '../ports/project-profiler.js';
-import type { IWorkspaceReader } from '../ports/workspace-reader.js';
+import type { AstCacheSnapshot, IWorkspaceReader } from '../ports/workspace-reader.js';
 import { detectMultiCategoryConflicts } from './conflict-detector.js';
 import { type FileLinkMetadata, linkCrossFileGraph } from './graph-linker.js';
-import { DEFAULT_EXCLUDE_DIRS, extractSingleFile, mergeDbEntities } from './scan-helpers.js';
+import {
+  AST_CACHE_VERSION,
+  DEFAULT_EXCLUDE_DIRS,
+  type FileExtractionBundle,
+  extractSingleFile,
+  mergeDbEntities,
+} from './scan-helpers.js';
 
 export type ScanPhase =
-  'walking' | 'technology' | 'ast' | 'db' | 'git' | 'storage' | 'llm' | 'completed';
+  | 'walking'
+  | 'technology'
+  | 'ast'
+  | 'db'
+  | 'git'
+  | 'linking'
+  | 'conventions'
+  | 'storage'
+  | 'llm'
+  | 'completed';
 
 export interface ScanProgressEvent {
   phase: ScanPhase;
@@ -45,6 +62,19 @@ export interface RunFullScanInput {
   hotspotCommitPrefixes?: string[];
   excludeDirs?: string[];
   onProgress?: (event: ScanProgressEvent) => void;
+  buildDirectoryMap?: (
+    files: FileNode[],
+    edges: CodeEdge[],
+    featuredPaths: string[],
+  ) => DirectoryMap;
+  inspectConventions?: (params: {
+    projectRoot: string;
+    files: FileNode[];
+    symbols: SymbolNode[];
+    dbEntities: DbEntity[];
+    gitRules: GitRulesSummary;
+    currentBranch: string | null;
+  }) => Promise<ProjectConventionsSummary>;
 }
 
 export interface RunFullScanOutput {
@@ -67,6 +97,9 @@ export interface RunFullScanOutput {
   syncState: SyncState;
   llmInvoked: boolean;
   cacheHit: boolean;
+  astCacheHits?: number;
+  directoryMap?: DirectoryMap | null;
+  conventions?: ProjectConventionsSummary | null;
   durationMs: number;
 }
 
@@ -104,9 +137,17 @@ export class RunFullScanUseCase {
     };
 
     try {
-      emit('walking', 5, 'Scanning workspace files...', 0, 0);
+      emit('walking', 5, 'Scanning workspace files & manifests...', 0, 0);
       const excludeDirs = input.excludeDirs ?? DEFAULT_EXCLUDE_DIRS;
-      const entries = await this.workspaceReader.listFiles(input.projectRoot, excludeDirs);
+      const [entries, featuredPaths, priorAstCache] = await Promise.all([
+        this.workspaceReader.listFiles(input.projectRoot, excludeDirs),
+        this.workspaceReader.listFeaturedFiles
+          ? this.workspaceReader.listFeaturedFiles(input.projectRoot, excludeDirs)
+          : Promise.resolve([]),
+        this.workspaceReader.readAstCache
+          ? this.workspaceReader.readAstCache(input.projectRoot).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       const relativePaths = entries.map((e) => e.relativePath);
       const totalFiles = entries.length;
 
@@ -131,6 +172,13 @@ export class RunFullScanUseCase {
           : Promise.resolve({}),
       ]);
       const legacyMap = new Map(existingFiles.map((f) => [f.path, f.isLegacy]));
+      const validCachedEntries =
+        priorAstCache && priorAstCache.version === AST_CACHE_VERSION
+          ? (priorAstCache.entries as Record<
+              string,
+              { contentHash: string; bundle: FileExtractionBundle }
+            >)
+          : {};
 
       const nowIso = new Date().toISOString();
       const fileNodes: FileNode[] = [];
@@ -139,6 +187,11 @@ export class RunFullScanUseCase {
       const allDbEntities: DbEntity[] = [];
       const fileMetaMap = new Map<string, FileLinkMetadata>();
       const filePatternTags = new Map<string, string[]>();
+      const nextAstEntries: Record<
+        string,
+        { contentHash: string; bundle: FileExtractionBundle }
+      > = {};
+      let astCacheHits = 0;
 
       const READ_EXTRACT_CONCURRENCY = 24;
       for (let startIdx = 0; startIdx < entries.length; startIdx += READ_EXTRACT_CONCURRENCY) {
@@ -149,8 +202,25 @@ export class RunFullScanUseCase {
             const contentHash = this.workspaceReader.hashContent(content);
             const hotspotScore = gitResult.fileHotspotScores[entry.relativePath] ?? 0;
             const isLegacy = legacyMap.get(entry.relativePath) ?? false;
+            const cacheKey = entry.relativePath.replace(/\\/g, '/');
+            const cached = validCachedEntries[cacheKey];
 
-            return extractSingleFile({
+            if (cached && cached.contentHash === contentHash && cached.bundle) {
+              astCacheHits += 1;
+              const reused: FileExtractionBundle = {
+                ...cached.bundle,
+                fileNode: {
+                  ...cached.bundle.fileNode,
+                  hotspotScore,
+                  isLegacy,
+                  updatedAt: nowIso,
+                },
+              };
+              nextAstEntries[cacheKey] = { contentHash, bundle: reused };
+              return reused;
+            }
+
+            const fresh = await extractSingleFile({
               relativePath: entry.relativePath,
               content,
               contentHash,
@@ -160,6 +230,8 @@ export class RunFullScanUseCase {
               languageExtractors: this.languageExtractors,
               dbExtractors: this.dbExtractors,
             });
+            nextAstEntries[cacheKey] = { contentHash, bundle: fresh };
+            return fresh;
           }),
         );
 
@@ -174,6 +246,7 @@ export class RunFullScanUseCase {
             reExports: bundle.reExports,
             tableHints: bundle.tableHints,
             symbolTableHints: bundle.symbolTableHints,
+            apiCallHints: bundle.apiCallHints,
           });
           if (bundle.patternTags.length > 0) {
             filePatternTags.set(bundle.fileNode.path, bundle.patternTags);
@@ -181,18 +254,28 @@ export class RunFullScanUseCase {
         }
 
         const processed = Math.min(entries.length, startIdx + batch.length);
-        const pct = totalFiles > 0 ? 20 + Math.round((processed / totalFiles) * 45) : 65;
+        const pct = totalFiles > 0 ? 20 + Math.round((processed / totalFiles) * 38) : 58;
         emit(
           'ast',
           pct,
-          `Extracted AST & DB metadata (${processed}/${totalFiles})`,
+          `Extracted AST (${processed}/${totalFiles}${astCacheHits > 0 ? `, ${astCacheHits} cached` : ''})`,
           processed,
           totalFiles,
         );
       }
 
+      if (this.workspaceReader.writeAstCache) {
+        const snapshot: AstCacheSnapshot<FileExtractionBundle> = {
+          version: AST_CACHE_VERSION,
+          entries: nextAstEntries,
+        };
+        await this.workspaceReader.writeAstCache(input.projectRoot, snapshot).catch(() => undefined);
+      }
+
+      emit('db', 62, `Merging ${allDbEntities.length} DB entity declarations...`, totalFiles, totalFiles);
       const mergedDbEntities = mergeDbEntities(allDbEntities);
 
+      emit('linking', 68, 'Linking cross-file calls, interfaces & FE-to-BE routes...', totalFiles, totalFiles);
       const linkedEdges = linkCrossFileGraph({
         files: fileNodes,
         symbols: allSymbols,
@@ -209,9 +292,28 @@ export class RunFullScanUseCase {
         existingConflicts,
       });
 
+      let directoryMap: DirectoryMap | null = null;
+      let conventions: ProjectConventionsSummary | null = null;
+      if (input.buildDirectoryMap || input.inspectConventions) {
+        emit('conventions', 74, 'Mapping directory layers & inspecting code conventions...', totalFiles, totalFiles);
+        if (input.buildDirectoryMap) {
+          directoryMap = input.buildDirectoryMap(fileNodes, linkedEdges, featuredPaths);
+        }
+        if (input.inspectConventions) {
+          conventions = await input.inspectConventions({
+            projectRoot: input.projectRoot,
+            files: fileNodes,
+            symbols: allSymbols,
+            dbEntities: mergedDbEntities,
+            gitRules: gitResult.gitRules,
+            currentBranch: gitResult.currentBranch,
+          });
+        }
+      }
+
       const existingRules = await this.graphRepository.getLearnedRules();
 
-      emit('llm', 75, `Synthesizing business flows (${input.llmMode})...`, totalFiles, totalFiles);
+      emit('llm', 82, `Synthesizing business flows (${input.llmMode})...`, totalFiles, totalFiles);
       const synthesis = await this.llmSynthesizer.synthesize({
         projectRoot: input.projectRoot,
         mode: input.llmMode,
@@ -228,7 +330,7 @@ export class RunFullScanUseCase {
         lastSyncedAt: new Date().toISOString(),
       };
 
-      emit('storage', 90, 'Persisting Knowledge Graph & FTS5 index atomically...', totalFiles, totalFiles);
+      emit('storage', 92, 'Persisting Knowledge Graph & FTS5 index atomically...', totalFiles, totalFiles);
       if (this.graphRepository.replaceFullScanSnapshot) {
         await this.graphRepository.replaceFullScanSnapshot({
           files: fileNodes,
@@ -284,6 +386,9 @@ export class RunFullScanUseCase {
         syncState,
         llmInvoked: synthesis.llmInvoked,
         cacheHit: synthesis.cacheHit,
+        astCacheHits,
+        directoryMap,
+        conventions,
         durationMs: Date.now() - startMs,
       });
     } catch (cause) {

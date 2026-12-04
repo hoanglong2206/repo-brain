@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { FileNode, SymbolNode } from '../../entities/graph.js';
 import { detectMultiCategoryConflicts } from '../conflict-detector.js';
 import { linkCrossFileGraph, type FileLinkMetadata } from '../graph-linker.js';
 import { mergeDbEntities } from '../scan-helpers.js';
@@ -174,6 +175,109 @@ describe('linkCrossFileGraph', () => {
       targetId: 'prisma/schema.prisma::orders',
       edgeType: 'USES_TABLE',
       weight: 0.9,
+    });
+  });
+
+  it('links Frontend apiCallHints directly to matching Backend EXPOSES_ROUTE controller handlers', () => {
+    const now = new Date().toISOString();
+    const files: FileNode[] = [
+      {
+        path: 'apps/web/src/services/order-api.ts',
+        lang: 'typescript',
+        contentHash: 'fe1',
+        roleTag: 'service',
+        isLegacy: false,
+        hotspotScore: 0,
+        updatedAt: now,
+      },
+      {
+        path: 'apps/api/src/orders/order-controller.ts',
+        lang: 'typescript',
+        contentHash: 'be1',
+        roleTag: 'controller',
+        isLegacy: false,
+        hotspotScore: 0,
+        updatedAt: now,
+      },
+    ];
+    const symbols: SymbolNode[] = [
+      {
+        id: 'apps/web/src/services/order-api.ts::getOrderById',
+        filePath: 'apps/web/src/services/order-api.ts',
+        name: 'getOrderById',
+        kind: 'function',
+        signature: 'function getOrderById(id: string)',
+        startLine: 1,
+        endLine: 4,
+        exported: true,
+      },
+      {
+        id: 'apps/api/src/orders/order-controller.ts::fetchOrderHandler',
+        filePath: 'apps/api/src/orders/order-controller.ts',
+        name: 'fetchOrderHandler',
+        kind: 'function',
+        signature: 'function fetchOrderHandler()',
+        startLine: 1,
+        endLine: 10,
+        exported: true,
+      },
+      {
+        id: 'apps/api/src/orders/order-controller.ts::GET /v1/orders/{id}',
+        filePath: 'apps/api/src/orders/order-controller.ts',
+        name: 'GET /v1/orders/{id}',
+        kind: 'route',
+        signature: 'GET /v1/orders/{id}',
+        startLine: 1,
+        endLine: 2,
+        exported: true,
+      },
+    ];
+    const fileMetaMap = new Map<string, FileLinkMetadata>([
+      [
+        'apps/web/src/services/order-api.ts',
+        {
+          imports: [],
+          importBindings: [],
+          tableHints: [],
+          apiCallHints: [
+            {
+              callerId: 'apps/web/src/services/order-api.ts::getOrderById',
+              method: 'GET',
+              urlPath: '/api/v1/orders/:param',
+            },
+          ],
+        },
+      ],
+      [
+        'apps/api/src/orders/order-controller.ts',
+        {
+          imports: [],
+          importBindings: [],
+          tableHints: [],
+        },
+      ],
+    ]);
+
+    const linked = linkCrossFileGraph({
+      files,
+      symbols,
+      rawEdges: [
+        {
+          sourceId: 'apps/api/src/orders/order-controller.ts::fetchOrderHandler',
+          targetId: 'route::GET /v1/orders/{id}',
+          edgeType: 'EXPOSES_ROUTE',
+          weight: 1,
+        },
+      ],
+      dbEntities: [],
+      fileMetaMap,
+    });
+
+    expect(linked).toContainEqual({
+      sourceId: 'apps/web/src/services/order-api.ts::getOrderById',
+      targetId: 'apps/api/src/orders/order-controller.ts::fetchOrderHandler',
+      edgeType: 'CALLS',
+      weight: 0.92,
     });
   });
 });
