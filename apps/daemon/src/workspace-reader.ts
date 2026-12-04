@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { access, readdir, readFile } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import type {
+  AstCacheSnapshot,
   IWorkspaceReader,
   VerificationProfileItem,
   WorkspaceFileEntry,
@@ -82,6 +83,60 @@ export class NodeWorkspaceReader implements IWorkspaceReader {
     await walk(rootDir);
     results.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
     return results;
+  }
+
+  async listFeaturedFiles(rootDir: string, excludeDirs: string[]): Promise<string[]> {
+    const excluded = new Set(excludeDirs);
+    const featured: string[] = [];
+
+    const walk = async (dir: string): Promise<void> => {
+      let dirents;
+      try {
+        dirents = await readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+
+      for (const dirent of dirents) {
+        if (dirent.isDirectory()) {
+          if (excluded.has(dirent.name) || dirent.name.startsWith('.')) {
+            if (dirent.name !== '.github') continue;
+          }
+          await walk(join(dir, dirent.name));
+          continue;
+        }
+
+        if (!dirent.isFile()) continue;
+        if (isFeaturedConfigOrDocFile(dirent.name)) {
+          const rel = relative(rootDir, join(dir, dirent.name)).replace(/\\/g, '/');
+          featured.push(rel);
+        }
+      }
+    };
+
+    await walk(rootDir);
+    featured.sort((a, b) => a.localeCompare(b));
+    return featured;
+  }
+
+  async readAstCache(rootDir: string): Promise<AstCacheSnapshot | null> {
+    try {
+      const cachePath = join(rootDir, '.repo-brain', 'local', 'ast-cache.json');
+      const raw = await readFile(cachePath, 'utf8');
+      const parsed = JSON.parse(raw) as AstCacheSnapshot;
+      if (!parsed || typeof parsed.version !== 'string' || typeof parsed.entries !== 'object') {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  async writeAstCache(rootDir: string, snapshot: AstCacheSnapshot): Promise<void> {
+    const localDir = join(rootDir, '.repo-brain', 'local');
+    await mkdir(localDir, { recursive: true });
+    await writeFile(join(localDir, 'ast-cache.json'), JSON.stringify(snapshot), 'utf8');
   }
 
   async readFile(rootDir: string, relativePath: string): Promise<string> {
@@ -235,7 +290,7 @@ export class NodeWorkspaceReader implements IWorkspaceReader {
       }
     }
 
-    if (await this.exists(join(rootDir, 'pom.xml'))) {
+        if (await this.exists(join(rootDir, 'pom.xml'))) {
       profiles.push({
         scopeGlob: '**/*.java',
         moduleName: 'maven-java',
@@ -248,4 +303,46 @@ export class NodeWorkspaceReader implements IWorkspaceReader {
 
     return profiles;
   }
+}
+
+const EXACT_FEATURED_FILENAMES = new Set([
+  'package.json',
+  'pom.xml',
+  'build.gradle',
+  'build.gradle.kts',
+  'settings.gradle',
+  'settings.gradle.kts',
+  'go.mod',
+  'go.sum',
+  'pyproject.toml',
+  'requirements.txt',
+  'cargo.toml',
+  'turbo.json',
+  'bunfig.toml',
+  'nx.json',
+  'pnpm-workspace.yaml',
+  'dockerfile',
+  'docker-compose.yml',
+  'docker-compose.yaml',
+  'compose.yml',
+  'compose.yaml',
+  '.env.example',
+  '.gitignore',
+  'readme.md',
+  'agents.md',
+  'schema.prisma',
+]);
+
+function isFeaturedConfigOrDocFile(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  if (EXACT_FEATURED_FILENAMES.has(lower)) return true;
+  if (/^tsconfig(?:\..+)?\.json$/.test(lower)) return true;
+  if (/^(?:vite|vitest|next|tailwind|postcss|eslint|prettier)\.config\.(?:js|ts|mjs|cjs|mts|cts|json)$/.test(lower)) {
+    return true;
+  }
+  if (/^application(?:-[a-z0-9_-]+)?\.(?:yml|yaml|properties)$/.test(lower)) return true;
+  if (/^bootstrap(?:-[a-z0-9_-]+)?\.(?:yml|yaml|properties)$/.test(lower)) return true;
+  if (/^docker-compose(?:\.[a-z0-9_-]+)?\.(?:yml|yaml)$/.test(lower)) return true;
+  if (/^(?:dockerfile|readme)(?:\.[a-z0-9_-]+)?(?:\.md)?$/i.test(lower)) return true;
+  return false;
 }

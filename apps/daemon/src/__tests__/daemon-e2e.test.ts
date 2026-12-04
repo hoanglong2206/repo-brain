@@ -227,6 +227,23 @@ public class OrderController {
       expect(updateFlowRes.json().flow.name).toBe('Order Creation Flow (Verified)');
       expect(updateFlowRes.json().flow.verified).toBe(true);
 
+      // Verify live dry-run preview works BEFORE compile without writing files to disk
+      const preCompilePreviewRes = await app.inject({
+        method: 'GET',
+        url: `/projects/${projectId}/context-pack`,
+      });
+      expect(preCompilePreviewRes.statusCode).toBe(200);
+      const preCompilePreview = preCompilePreviewRes.json() as {
+        compiledAt: string | null;
+        files: Array<{ fileName: string; exists: boolean; content: string }>;
+      };
+      expect(preCompilePreview.compiledAt).toBeNull();
+      expect(preCompilePreview.files).toHaveLength(3);
+      expect(preCompilePreview.files.every((f) => f.exists === false)).toBe(true);
+      expect(
+        preCompilePreview.files.find((f) => f.fileName === 'BUSINESS_FLOWS.md')?.content,
+      ).toContain('Order Creation Flow (Verified)');
+
       const compileRes = await app.inject({
         method: 'POST',
         url: `/projects/${projectId}/compile`,

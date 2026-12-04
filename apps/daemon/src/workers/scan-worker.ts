@@ -2,7 +2,11 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { createDefaultLanguageRegistry } from '@repo-brain/analyzer-ast';
 import { DbSchemaExtractor } from '@repo-brain/analyzer-db';
 import { GitIntelligenceMiner } from '@repo-brain/analyzer-git';
-import { ProjectProfiler } from '@repo-brain/analyzer-project';
+import {
+  ConventionInspector,
+  DirectoryMapBuilder,
+  ProjectProfiler,
+} from '@repo-brain/analyzer-project';
 import {
   RunFullScanUseCase,
   type LlmMode,
@@ -32,6 +36,8 @@ async function run(): Promise<void> {
 
   try {
     const workspaceReader = new NodeWorkspaceReader();
+    const directoryMapBuilder = new DirectoryMapBuilder();
+    const conventionInspector = new ConventionInspector();
     const useCase = new RunFullScanUseCase(
       workspaceReader,
       repository,
@@ -46,6 +52,13 @@ async function run(): Promise<void> {
       repoId: payload.repoId,
       projectRoot: payload.projectRoot,
       llmMode: payload.llmMode,
+      buildDirectoryMap: (files, edges, featuredPaths) =>
+        directoryMapBuilder.build(files, edges, featuredPaths),
+      inspectConventions: (params) =>
+        conventionInspector.analyze({
+          ...params,
+          gitRules: params.gitRules,
+        }),
       onProgress: (event) => {
         parentPort?.postMessage({ type: 'progress', event } satisfies ScanWorkerMessage);
       },

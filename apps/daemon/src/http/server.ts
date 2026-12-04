@@ -24,7 +24,7 @@ import {
   WatcherToggleRequestSchema,
 } from '@repo-brain/contracts';
 import { ConventionInspector, ProjectProfiler } from '@repo-brain/analyzer-project';
-import { mergeDbEntities } from '@repo-brain/core-domain';
+import { DEFAULT_EXCLUDE_DIRS, mergeDbEntities } from '@repo-brain/core-domain';
 import {
   getProjectIntegrationStatus,
   installProjectGitHooks,
@@ -70,6 +70,7 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
       projectId: project.id,
       changedFilesCount: syncRes.value.changedFilesCount,
       semanticChangeDetected: syncRes.value.semanticChangeDetected,
+      changeHeadline: syncRes.value.changeReport?.headline ?? null,
       timestamp: new Date().toISOString(),
     });
   });
@@ -145,11 +146,14 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
         });
       }
 
-      const [files, edges] = await Promise.all([
+      const [files, edges, featuredFiles] = await Promise.all([
         project.repository.getFiles(),
         project.repository.getAllEdges(),
+        project.workspaceReader.listFeaturedFiles
+          ? project.workspaceReader.listFeaturedFiles(project.rootPath, DEFAULT_EXCLUDE_DIRS)
+          : Promise.resolve([]),
       ]);
-      const directoryMap = project.directoryMapBuilder.build(files, edges);
+      const directoryMap = project.directoryMapBuilder.build(files, edges, featuredFiles);
       if (project.metadata.cachedOverview?.cacheKey === cacheKey) {
         project.metadata.cachedOverview.directoryMap = directoryMap;
       }
@@ -184,12 +188,15 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
         : undefined;
 
       if (!directoryMap || !conventions) {
-        const [files, symbols, edges] = await Promise.all([
+        const [files, symbols, edges, featuredFiles] = await Promise.all([
           project.repository.getFiles(),
           project.repository.getAllSymbols(),
           project.repository.getAllEdges(),
+          project.workspaceReader.listFeaturedFiles
+            ? project.workspaceReader.listFeaturedFiles(project.rootPath, DEFAULT_EXCLUDE_DIRS)
+            : Promise.resolve([]),
         ]);
-        directoryMap = project.directoryMapBuilder.build(files, edges);
+        directoryMap = project.directoryMapBuilder.build(files, edges, featuredFiles);
         conventions = await conventionInspector.analyze({
           projectRoot: project.rootPath,
           files,
@@ -360,7 +367,21 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
         project.metadata.verificationProfiles = output.verificationProfiles;
         project.metadata.architectureSummary = output.architectureSummary;
         project.metadata.domainGlossary = output.domainGlossary;
-        project.metadata.cachedOverview = undefined;
+        if (output.directoryMap && output.conventions) {
+          const cacheKey = buildOverviewCacheKey(
+            output.syncState.lastSyncedAt,
+            output.syncState.currentBranch,
+            output.filesCount,
+            output.edgesCount,
+          );
+          project.metadata.cachedOverview = {
+            cacheKey,
+            directoryMap: output.directoryMap,
+            conventions: output.conventions,
+          };
+        } else {
+          project.metadata.cachedOverview = undefined;
+        }
 
         wsHub.broadcast({
           type: 'scan:completed',
@@ -397,7 +418,7 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     }
   });
 
-  const compileProjectAndBroadcast = async (
+  const buildCompileInput = async (
     project: ManagedProject,
     options?: {
       architectureOverview?: string;
@@ -431,12 +452,15 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
         : undefined;
 
     if (!directoryMap || !conventions) {
-      const [files, symbols, edges] = await Promise.all([
+      const [files, symbols, edges, featuredFiles] = await Promise.all([
         project.repository.getFiles(),
         project.repository.getAllSymbols(),
         project.repository.getAllEdges(),
+        project.workspaceReader.listFeaturedFiles
+          ? project.workspaceReader.listFeaturedFiles(project.rootPath, DEFAULT_EXCLUDE_DIRS)
+          : Promise.resolve([]),
       ]);
-      directoryMap = project.directoryMapBuilder.build(files, edges);
+      directoryMap = project.directoryMapBuilder.build(files, edges, featuredFiles);
       conventions = await conventionInspector.analyze({
         projectRoot: project.rootPath,
         files,
@@ -448,7 +472,8 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
       project.metadata.cachedOverview = { cacheKey, directoryMap, conventions };
     }
 
-    const result = await project.compileContextPack.execute({
+    return {
+      repoId: project.id,
       projectRoot: project.rootPath,
       projectName: project.name,
       architectureOverview: options?.architectureOverview ?? project.metadata.architectureSummary,
@@ -460,7 +485,19 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
       verificationProfiles,
       directoryMap,
       conventions,
-    });
+    };
+  };
+
+  const compileProjectAndBroadcast = async (
+    project: ManagedProject,
+    options?: {
+      architectureOverview?: string;
+      domainGlossary?: Record<string, string>;
+      legacyIgnorePaths?: string[];
+    },
+  ) => {
+    const compileInput = await buildCompileInput(project, options);
+    const result = await project.compileContextPack.execute(compileInput);
 
     if (result.ok) {
       project.metadata.compiledAt = result.value.compiledAt;
@@ -512,6 +549,7 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
       projectId: project.id,
       changedFilesCount: result.value.changedFilesCount,
       semanticChangeDetected: result.value.semanticChangeDetected,
+      changeHeadline: result.value.changeReport?.headline ?? null,
       timestamp: new Date().toISOString(),
     });
 
@@ -525,6 +563,7 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
       fromSha: result.value.fromSha,
       toSha: result.value.toSha,
       durationMs: result.value.durationMs,
+      changeReport: result.value.changeReport ?? null,
     };
   });
 
@@ -655,8 +694,37 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
     const project = registry.getProjectById(req.params.id);
     if (!project) return reply.status(404).send({ error: 'Project not found' });
 
-    const preview = await readCompiledContextPack(project.rootPath, project.metadata.compiledAt);
-    return ContextPackPreviewDtoSchema.parse(preview);
+    const diskPreview = await readCompiledContextPack(
+      project.rootPath,
+      project.metadata.compiledAt,
+    );
+
+    if (diskPreview.files.length > 0 && diskPreview.files.every((file) => file.exists)) {
+      return ContextPackPreviewDtoSchema.parse(diskPreview);
+    }
+
+    const compileInput = await buildCompileInput(project);
+    const livePreview = await project.compileContextPack.preview(compileInput);
+    if (!livePreview.ok) {
+      return ContextPackPreviewDtoSchema.parse(diskPreview);
+    }
+
+    const diskByName = new Map(diskPreview.files.map((f) => [f.fileName, f]));
+    const mergedFiles = livePreview.value.files.map((liveFile) => {
+      const existing = diskByName.get(liveFile.fileName);
+      if (existing?.exists) return existing;
+      return {
+        fileName: liveFile.fileName,
+        exists: false,
+        content: liveFile.content,
+      };
+    });
+
+    return ContextPackPreviewDtoSchema.parse({
+      sharedDir: diskPreview.sharedDir,
+      compiledAt: diskPreview.compiledAt,
+      files: mergedFiles,
+    });
   });
 
   // Streamable HTTP MCP Endpoint
@@ -695,11 +763,14 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
 }
 
 async function buildProjectSummary(project: ManagedProject) {
-  const [stats, syncState] = await Promise.all([
+  const [stats, syncState, technologyProfile, latestSyncReport] = await Promise.all([
     project.repository.getStats(),
     project.repository.getSyncState(project.id),
+    project.repository.getTechnologyProfile(),
+    project.repository.getLatestSyncReport
+      ? project.repository.getLatestSyncReport(project.id)
+      : Promise.resolve(null),
   ]);
-  const technologyProfile = await project.repository.getTechnologyProfile();
 
   return ProjectSummaryDtoSchema.parse({
     id: project.id,
@@ -713,6 +784,7 @@ async function buildProjectSummary(project: ManagedProject) {
     syncState,
     technologyProfile,
     compiledAt: project.metadata.compiledAt,
+    latestSyncReport,
   });
 }
 

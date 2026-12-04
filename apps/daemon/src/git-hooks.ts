@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
@@ -114,7 +114,7 @@ export async function readCompiledContextPack(
   compiledAt: string | null,
 ): Promise<ContextPackPreviewDto> {
   const sharedDir = join(projectRoot, '.repo-brain', 'shared');
-  const files = await Promise.all(
+  const coreFiles = await Promise.all(
     CONTEXT_PACK_FILES.map(async (fileName) => {
       const targetPath = join(sharedDir, fileName);
       if (!existsSync(targetPath)) {
@@ -125,9 +125,29 @@ export async function readCompiledContextPack(
     }),
   );
 
+  const shardFiles: ContextPackPreviewDto['files'] = [];
+  const featuresDir = join(sharedDir, 'features');
+  if (existsSync(featuresDir)) {
+    try {
+      const entries = (await readdir(featuresDir))
+        .filter((name) => name.endsWith('.md'))
+        .sort();
+      for (const name of entries) {
+        const content = await readFile(join(featuresDir, name), 'utf8');
+        shardFiles.push({
+          fileName: `features/${name}`,
+          exists: true,
+          content,
+        });
+      }
+    } catch {
+      // Ignore unreadable features directory
+    }
+  }
+
   return {
     sharedDir,
     compiledAt,
-    files,
+    files: [...coreFiles, ...shardFiles],
   };
 }
