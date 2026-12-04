@@ -24,10 +24,20 @@ export interface GitDiffEntry {
   previousPath?: string;
 }
 
+export interface GitCommitRangeEntry {
+  sha: string;
+  subject: string;
+}
+
 export interface IGitMiner {
   mineRepository(repoRoot: string, files: string[], options: GitMiningOptions): Promise<GitMiningResult>;
   getDiffSince(
     repoRoot: string,
     fromSha: string | null,
   ): Promise<{ currentBranch: string; headSha: string | null; entries: GitDiffEntry[] }>;
+  getCommitRange?(
+    repoRoot: string,
+    fromSha: string | null,
+    toSha: string | null,
+  ): Promise<GitCommitRangeEntry[]>;
 }

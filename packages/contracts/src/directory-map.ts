@@ -32,6 +32,13 @@ export const ArchitectureLayerSchema = z.enum([
 ]);
 export type ArchitectureLayer = z.infer<typeof ArchitectureLayerSchema>;
 
+export const DirectoryFileItemDtoSchema = z.object({
+  name: z.string(),
+  path: z.string(),
+  kind: z.enum(['config', 'schema', 'doc']),
+});
+export type DirectoryFileItemDto = z.infer<typeof DirectoryFileItemDtoSchema>;
+
 export const DirectoryMapNodeDtoSchema = z.object({
   path: z.string(),
   parentPath: z.string().nullable(),
@@ -46,6 +53,7 @@ export const DirectoryMapNodeDtoSchema = z.object({
   languageCounts: z.record(z.string(), z.number().int().nonnegative()),
   roleCounts: z.record(z.string(), z.number().int().nonnegative()),
   evidencePaths: z.array(z.string()),
+  featuredFiles: z.array(DirectoryFileItemDtoSchema).default([]),
 });
 export type DirectoryMapNodeDto = z.infer<typeof DirectoryMapNodeDtoSchema>;
 

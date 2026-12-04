@@ -106,3 +106,42 @@ export interface RepoStats {
   pendingConflictsCount: number;
   pendingRulesCount: number;
 }
+
+export type SyncChangeCategory =
+  | 'feature'
+  | 'bugfix'
+  | 'schema'
+  | 'refactor'
+  | 'removal'
+  | 'chore';
+
+export interface SyncCommitSummary {
+  sha: string;
+  subject: string;
+  intent: SyncChangeCategory;
+}
+
+export interface SyncFileChangeDetail {
+  filePath: string;
+  status: 'added' | 'modified' | 'deleted' | 'renamed';
+  previousPath?: string;
+  addedSymbols: string[];
+  modifiedSymbols: string[];
+  removedSymbols: string[];
+  addedRoutes: string[];
+  removedRoutes: string[];
+  schemaChanges: string[];
+}
+
+export interface SyncChangeReport {
+  fromSha: string | null;
+  toSha: string | null;
+  syncedAt: string;
+  headline: string;
+  summaryLines: string[];
+  dominantIntent: SyncChangeCategory;
+  commits: SyncCommitSummary[];
+  fileChanges: SyncFileChangeDetail[];
+  affectedFlowIds: string[];
+  affectedFlowNames: string[];
+}

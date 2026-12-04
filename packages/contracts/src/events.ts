@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { BusinessFlowDtoSchema, ConflictResolutionSchema, SyncStateDtoSchema } from './graph.js';
+import { SyncChangeReportDtoSchema } from './scan.js';
 import { TechnologyProfileDtoSchema } from './technology-profile.js';
 
 export const HealthResponseDtoSchema = z.object({
@@ -23,6 +24,7 @@ export const ProjectSummaryDtoSchema = z.object({
   syncState: SyncStateDtoSchema.nullable(),
   technologyProfile: TechnologyProfileDtoSchema.nullable(),
   compiledAt: z.string().nullable(),
+  latestSyncReport: SyncChangeReportDtoSchema.nullable().default(null),
 });
 export type ProjectSummaryDto = z.infer<typeof ProjectSummaryDtoSchema>;
 
@@ -111,7 +113,18 @@ export const DaemonWsEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('scan:progress'),
     projectId: z.string(),
-    phase: z.enum(['walking', 'technology', 'ast', 'db', 'git', 'storage', 'llm', 'completed']),
+    phase: z.enum([
+      'walking',
+      'technology',
+      'ast',
+      'db',
+      'git',
+      'linking',
+      'conventions',
+      'storage',
+      'llm',
+      'completed',
+    ]),
     percent: z.number().min(0).max(100),
     message: z.string(),
     filesProcessed: z.number().int().nonnegative(),
@@ -138,6 +151,7 @@ export const DaemonWsEventSchema = z.discriminatedUnion('type', [
     projectId: z.string(),
     changedFilesCount: z.number().int().nonnegative(),
     semanticChangeDetected: z.boolean(),
+    changeHeadline: z.string().nullable().optional(),
     timestamp: z.string(),
   }),
   z.object({

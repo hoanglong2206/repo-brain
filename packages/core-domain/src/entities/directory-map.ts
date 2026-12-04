@@ -27,6 +27,12 @@ export type ArchitectureLayer =
   | 'tooling'
   | 'unknown';
 
+export interface DirectoryFileItem {
+  name: string;
+  path: string;
+  kind: 'config' | 'schema' | 'doc';
+}
+
 export interface DirectoryMapNode {
   path: string;
   parentPath: string | null;
@@ -41,6 +47,7 @@ export interface DirectoryMapNode {
   languageCounts: Record<string, number>;
   roleCounts: Record<string, number>;
   evidencePaths: string[];
+  featuredFiles?: DirectoryFileItem[];
 }
 
 export interface DirectoryDependencyFlow {

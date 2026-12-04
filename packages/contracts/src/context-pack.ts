@@ -95,6 +95,9 @@ export const ProjectSpecPackSchema = z.object({
     patterns: z.array(z.unknown()),
     layerSummary: z.record(z.string(), z.array(z.string())),
     whereToCreate: z.record(z.string(), z.string()).default({}),
+    whereToCreateByScope: z
+      .record(z.string(), z.record(z.string(), z.string()))
+      .optional(),
   }),
   codeConventions: z.unknown().nullable(),
   activeNamingRules: z.array(NamingConventionEntrySchema),

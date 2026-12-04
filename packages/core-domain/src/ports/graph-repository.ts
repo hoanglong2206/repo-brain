@@ -7,6 +7,7 @@ import type {
   FileNode,
   RepoStats,
   SymbolNode,
+  SyncChangeReport,
   SyncState,
 } from '../entities/graph.js';
 import type { BusinessFlow, LearnedRule, LearnedRuleStatus } from '../entities/knowledge.js';
@@ -84,6 +85,8 @@ export interface IGraphRepository {
 
   getSyncState(repoId: string): Promise<SyncState | null>;
   saveSyncState(state: SyncState): Promise<void>;
+  saveSyncReport?(repoId: string, report: SyncChangeReport): Promise<void>;
+  getLatestSyncReport?(repoId: string): Promise<SyncChangeReport | null>;
 
   getTechnologyProfile(): Promise<TechnologyProfile | null>;
   saveTechnologyProfile(profile: TechnologyProfile): Promise<void>;

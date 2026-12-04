@@ -6,6 +6,12 @@ export interface ImportBinding {
   isTypeOnly?: boolean;
 }
 
+export interface ApiCallHint {
+  callerId: string;
+  method: string;
+  urlPath: string;
+}
+
 export interface AstExtractionResult {
   language: string;
   roleTag: string;
@@ -18,6 +24,7 @@ export interface AstExtractionResult {
   tableHints?: string[];
   symbolTableHints?: Record<string, string[]>;
   patternTags?: string[];
+  apiCallHints?: ApiCallHint[];
 }
 
 export interface ILanguageExtractor {

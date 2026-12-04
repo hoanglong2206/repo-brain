@@ -1,5 +1,12 @@
 import type { DirectoryMap } from './directory-map.js';
-import type { CodeEdge, DbEntity, FileNode, SymbolNode } from './graph.js';
+import type {
+  CoChangePair,
+  CodeEdge,
+  DbEntity,
+  FileNode,
+  SymbolNode,
+  SyncChangeReport,
+} from './graph.js';
 import type { TechnologyProfile } from './technology-profile.js';
 
 export interface BusinessFlow {
@@ -78,6 +85,8 @@ export interface ContextPackInput {
   technologyProfile?: TechnologyProfile | null;
   directoryMap?: DirectoryMap | null;
   conventions?: ProjectConventionsSummary | null;
+  latestSyncReport?: SyncChangeReport | null;
+  strongCoChanges?: CoChangePair[];
   filesCount: number;
   symbolsCount: number;
 }
