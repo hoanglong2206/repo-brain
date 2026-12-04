@@ -59,12 +59,14 @@ export function ProjectList() {
     onSuccess: (res) => {
       void appQueryClient.invalidateQueries({ queryKey: queryKeys.projects(daemonUrl) });
       toast.success(
-        `Sync ${res.reason}`,
-        `${res.changedFilesCount} changed file(s) • ${res.durationMs}ms`,
+        res.synced ? 'Changes Synced' : `Sync ${res.reason}`,
+        res.changeReport?.headline
+          ? res.changeReport.headline
+          : `${res.changedFilesCount} changed file(s) • ${res.durationMs}ms`,
       );
     },
     onError: (err) => {
-      toast.error('Incremental sync failed', err instanceof Error ? err.message : 'Unknown error');
+      toast.error('Sync changes failed', err instanceof Error ? err.message : 'Unknown error');
     },
   });
 
@@ -190,7 +192,7 @@ export function ProjectList() {
                     <RefreshCw
                       className={`h-3.5 w-3.5 ${syncMutation.isPending ? 'animate-spin' : ''}`}
                     />
-                    Sync
+                    Sync Changes
                   </Button>
                   <Button size="sm" onClick={() => openProjectWorkspace(proj.id)}>
                     Open Workspace

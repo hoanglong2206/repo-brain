@@ -32,12 +32,48 @@ export function useProjectWorkspace() {
     onSuccess: (res) => {
       void appQueryClient.invalidateQueries({ queryKey: queryKeys.projects(daemonUrl) });
       toast.success(
-        `Sync ${res.reason}`,
-        `${res.changedFilesCount} changed file(s) • ${res.durationMs}ms`,
+        res.synced ? 'Changes Synced' : `Sync ${res.reason}`,
+        res.changeReport?.headline
+          ? res.changeReport.headline
+          : `${res.changedFilesCount} changed file(s) • ${res.durationMs}ms`,
       );
     },
     onError: (err) => {
-      toast.error('Incremental sync failed', err instanceof Error ? err.message : 'Unknown error');
+      toast.error('Sync changes failed', err instanceof Error ? err.message : 'Unknown error');
+    },
+  });
+
+  const rescanMutation = useMutation({
+    mutationFn: () => {
+      if (!activeProject) throw new Error('No active project');
+      return projectWorkspaceService.triggerFullRescan(activeProject.rootPath);
+    },
+    onSuccess: (res) => {
+      void Promise.all([
+        appQueryClient.invalidateQueries({ queryKey: queryKeys.projects(daemonUrl) }),
+        appQueryClient.invalidateQueries({
+          queryKey: queryKeys.projectOverview(daemonUrl, activeProjectId),
+        }),
+        appQueryClient.invalidateQueries({
+          queryKey: queryKeys.directoryMap(daemonUrl, activeProjectId),
+        }),
+        appQueryClient.invalidateQueries({
+          queryKey: queryKeys.flows(daemonUrl, activeProjectId),
+        }),
+        appQueryClient.invalidateQueries({
+          queryKey: queryKeys.contextPack(daemonUrl, activeProjectId),
+        }),
+        appQueryClient.invalidateQueries({
+          queryKey: queryKeys.integrationStatus(daemonUrl, activeProjectId),
+        }),
+      ]);
+      toast.success(
+        'Full Rescan Complete',
+        `${res.project.filesCount.toLocaleString()} files · ${res.project.symbolsCount.toLocaleString()} symbols indexed`,
+      );
+    },
+    onError: (err) => {
+      toast.error('Full rescan failed', err instanceof Error ? err.message : 'Unknown error');
     },
   });
 
@@ -119,6 +155,7 @@ export function useProjectWorkspace() {
     integrationStatus: integrationQuery.data ?? null,
     contextPack: contextPackQuery.data ?? null,
     syncMutation,
+    rescanMutation,
     compileMutation,
     installHooksMutation,
     watcherMutation,

@@ -4,6 +4,7 @@ import type {
   InstallHooksResponseDto,
   IntegrationStatusDto,
   PlanTaskContextOutput,
+  ProjectSummaryDto,
   SyncResultDto,
   WatcherStatusDto,
 } from '@repo-brain/contracts';
@@ -16,6 +17,17 @@ export const projectWorkspaceService = {
       projectRoot,
       triggerSource: 'manual',
     });
+    return data;
+  },
+
+  async triggerFullRescan(projectRoot: string): Promise<{ project: ProjectSummaryDto }> {
+    const { data } = await daemonAxios.post<{ project: ProjectSummaryDto }>(
+      API_ENDPOINTS.PROJECT_SCAN,
+      {
+        projectRoot,
+        forceFull: true,
+      },
+    );
     return data;
   },
 

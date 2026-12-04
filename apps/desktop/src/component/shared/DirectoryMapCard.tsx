@@ -3,14 +3,20 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
-  ChevronsUpDown,
+  Database,
+  FileCode2,
+  FileJson,
+  FileText,
   Folder,
+  FolderOpen,
   Layers,
   RefreshCw,
+  Settings2,
   Sparkles,
 } from 'lucide-react';
 import type {
   ArchitectureLayer,
+  DirectoryFileItemDto,
   DirectoryMapDto,
   DirectoryMapNodeDto,
 } from '@repo-brain/contracts';
@@ -83,20 +89,6 @@ export function DirectoryMapCard({
     [tree, query, layerFilter],
   );
 
-  const allExpandablePaths = useMemo(() => {
-    const list: string[] = [];
-    const walk = (nodes: DirectoryTreeNode[]): void => {
-      for (const n of nodes) {
-        if (n.children.length > 0) {
-          list.push(n.path);
-          walk(n.children);
-        }
-      }
-    };
-    walk(tree);
-    return list;
-  }, [tree]);
-
   const toggleExpanded = (path: string): void => {
     setExpandedPaths((current) => {
       const next = new Set(current);
@@ -110,20 +102,17 @@ export function DirectoryMapCard({
     setExpandedPaths(new Set());
   };
 
-  const handleExpandAll = (): void => {
-    setExpandedPaths(new Set(allExpandablePaths));
-  };
-
   return (
     <Card className="gap-4 py-5">
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 pb-1">
         <div className="space-y-1">
           <CardTitle className="flex items-center gap-2 text-sm font-semibold">
             <Layers className="h-4 w-4 text-emerald-400" />
-            Normalized Architecture Directory Structure
+            Workspace Explorer &amp; Architecture Map
           </CardTitle>
           <p className="text-xs text-muted-foreground">
-            Click any folder row to open its architectural role &amp; layer details popover.
+            Click chevrons to expand folders &amp; config manifests; click a folder name to inspect
+            its architectural role popover.
           </p>
         </div>
 
@@ -137,18 +126,7 @@ export function DirectoryMapCard({
             title="Collapse all folders"
           >
             <ChevronsDownUp className="h-3.5 w-3.5" />
-            Collapse All
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="h-7 px-2.5 text-xs"
-            onClick={handleExpandAll}
-            title="Expand all folders"
-          >
-            <ChevronsUpDown className="h-3.5 w-3.5" />
-            Expand All
+            Collapse
           </Button>
           {onRefresh ? (
             <Button
@@ -158,12 +136,12 @@ export function DirectoryMapCard({
               disabled={isRefreshing || isLoading}
               className="h-7 px-2.5 text-xs"
               onClick={onRefresh}
-              title="Refresh directory explorer"
+              title="Refresh explorer"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
               />
-              Refresh Explorer
+              Refresh
             </Button>
           ) : null}
         </div>
@@ -242,18 +220,18 @@ export function DirectoryMapCard({
               )}
             </div>
 
-            <section aria-label="Directory tree" className="space-y-3">
+            <section aria-label="Directory tree" className="space-y-2.5">
               <Input
                 aria-label="Search directories"
-                placeholder="Filter folders by name, layer, or purpose..."
+                placeholder="Filter folders or config files (e.g. pom.xml, package.json, service)..."
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
               />
-              <div className="max-h-[420px] overflow-auto rounded-md border border-border p-2">
+              <div className="max-h-[440px] overflow-auto rounded-md border border-border/80 bg-[#0b101b]/75 py-1.5 font-mono text-[12px]">
                 <DirectoryTreeList
                   nodes={filteredTree}
                   depth={0}
-                  query={query.trim()}
+                  query={query.trim().toLowerCase()}
                   layerFilter={layerFilter}
                   expandedPaths={expandedPaths}
                   onToggle={toggleExpanded}
@@ -267,6 +245,43 @@ export function DirectoryMapCard({
         )}
       </CardContent>
     </Card>
+  );
+}
+
+function FeaturedFileIcon({ file }: { file: DirectoryFileItemDto }) {
+  const lower = file.name.toLowerCase();
+  if (file.kind === 'schema' || lower.endsWith('.prisma') || lower.endsWith('.sql')) {
+    return <Database className="h-3.5 w-3.5 shrink-0 text-emerald-400" />;
+  }
+  if (lower === 'package.json' || /^tsconfig/.test(lower) || lower.endsWith('.json')) {
+    return <FileJson className="h-3.5 w-3.5 shrink-0 text-amber-400" />;
+  }
+  if (
+    lower === 'pom.xml' ||
+    lower.startsWith('build.gradle') ||
+    lower === 'go.mod' ||
+    lower === 'pyproject.toml' ||
+    lower === 'cargo.toml'
+  ) {
+    return <FileCode2 className="h-3.5 w-3.5 shrink-0 text-orange-400" />;
+  }
+  if (file.kind === 'doc' || lower.endsWith('.md')) {
+    return <FileText className="h-3.5 w-3.5 shrink-0 text-sky-400" />;
+  }
+  return <Settings2 className="h-3.5 w-3.5 shrink-0 text-cyan-400" />;
+}
+
+function TreeIndentGuides({ depth }: { depth: number }) {
+  if (depth <= 0) return null;
+  return (
+    <span className="flex shrink-0 items-stretch self-stretch">
+      {Array.from({ length: depth }, (_, idx) => (
+        <span
+          key={idx}
+          className="inline-block w-3.5 shrink-0 border-l border-border/45"
+        />
+      ))}
+    </span>
   );
 }
 
@@ -286,26 +301,41 @@ function DirectoryTreeList({
   onToggle: (path: string) => void;
 }) {
   if (nodes.length === 0) {
-    return <p className="px-2 py-1 text-xs text-muted-foreground">No folders match this filter.</p>;
+    return (
+      <p className="px-3 py-2 font-sans text-xs text-muted-foreground">
+        No folders or config files match this filter.
+      </p>
+    );
   }
 
   return (
-    <ul className="space-y-0.5">
+    <ul>
       {nodes.map((node) => {
-        const hasChildren = node.children.length > 0;
+        const featuredFiles = node.featuredFiles ?? [];
+        const visibleFiles = query
+          ? featuredFiles.filter(
+              (f) =>
+                f.name.toLowerCase().includes(query) ||
+                f.path.toLowerCase().includes(query) ||
+                node.path.toLowerCase().includes(query),
+            )
+          : featuredFiles;
+        const hasExpandableContent = node.children.length > 0 || visibleFiles.length > 0;
         const isExpanded =
           query.length > 0 || layerFilter !== 'all' || expandedPaths.has(node.path);
         const layer = node.layer ?? 'unknown';
 
         return (
           <li key={node.path}>
-            <div className="flex items-center gap-1" style={{ paddingLeft: depth * 14 }}>
-              {hasChildren ? (
+            <div className="group flex h-7 items-center pr-2.5 pl-2 transition-colors hover:bg-white/[0.04]">
+              <TreeIndentGuides depth={depth} />
+
+              {hasExpandableContent ? (
                 <button
                   type="button"
                   aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${node.path}`}
                   aria-expanded={isExpanded}
-                  className="rounded p-1 text-muted-foreground hover:bg-muted"
+                  className="mr-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
                   onClick={() => onToggle(node.path)}
                 >
                   {isExpanded ? (
@@ -315,24 +345,25 @@ function DirectoryTreeList({
                   )}
                 </button>
               ) : (
-                <span className="w-6 shrink-0" />
+                <span className="mr-0.5 inline-block h-5 w-5 shrink-0" />
               )}
 
               <Popover>
                 <PopoverTrigger asChild>
                   <button
                     type="button"
-                    className="flex min-w-0 flex-1 items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-muted-foreground transition hover:bg-muted/80 hover:text-foreground"
-                    title={node.path}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-left"
+                    title={`${node.path} — ${node.purpose}`}
                   >
-                    <Folder className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
-                    <span className="shrink-0 font-mono font-medium text-foreground">
+                    {isExpanded && hasExpandableContent ? (
+                      <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-300/90" />
+                    ) : (
+                      <Folder className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                    )}
+                    <span className="truncate font-medium text-slate-200 group-hover:text-white">
                       {node.displayName}
                     </span>
-                    <span className="hidden truncate text-[11px] text-muted-foreground sm:inline">
-                      — {node.purpose}
-                    </span>
-                    <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                    <div className="ml-auto flex shrink-0 items-center gap-1.5 font-sans">
                       {layer !== 'unknown' ? (
                         <Badge
                           variant="outline"
@@ -341,26 +372,53 @@ function DirectoryTreeList({
                           {layer}
                         </Badge>
                       ) : null}
-                      <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+                      <span className="min-w-4 text-right text-[10px] tabular-nums text-muted-foreground">
                         {node.totalFileCount}
-                      </Badge>
+                      </span>
                     </div>
                   </button>
                 </PopoverTrigger>
-                <PopoverContent side="bottom" align="start" className="space-y-3">
+                <PopoverContent side="bottom" align="start" className="w-80 space-y-3">
                   <DirectoryPopoverBody node={node} />
                 </PopoverContent>
               </Popover>
             </div>
-            {hasChildren && isExpanded ? (
-              <DirectoryTreeList
-                nodes={node.children}
-                depth={depth + 1}
-                query={query}
-                layerFilter={layerFilter}
-                expandedPaths={expandedPaths}
-                onToggle={onToggle}
-              />
+
+            {hasExpandableContent && isExpanded ? (
+              <div>
+                {node.children.length > 0 ? (
+                  <DirectoryTreeList
+                    nodes={node.children}
+                    depth={depth + 1}
+                    query={query}
+                    layerFilter={layerFilter}
+                    expandedPaths={expandedPaths}
+                    onToggle={onToggle}
+                  />
+                ) : null}
+
+                {visibleFiles.length > 0 ? (
+                  <ul>
+                    {visibleFiles.map((file) => (
+                      <li
+                        key={file.path}
+                        className="flex h-6.5 items-center pr-2.5 pl-2 text-slate-300/90 transition-colors hover:bg-white/[0.04]"
+                        title={file.path}
+                      >
+                        <TreeIndentGuides depth={depth + 1} />
+                        <span className="mr-0.5 inline-block h-4 w-5 shrink-0" />
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5 px-1">
+                          <FeaturedFileIcon file={file} />
+                          <span className="truncate text-[11.5px]">{file.name}</span>
+                          <span className="ml-auto shrink-0 font-sans text-[10px] text-muted-foreground/80">
+                            {file.kind}
+                          </span>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
             ) : null}
           </li>
         );
@@ -371,6 +429,7 @@ function DirectoryTreeList({
 
 function DirectoryPopoverBody({ node }: { node: DirectoryMapNodeDto }) {
   const layer = node.layer ?? 'unknown';
+  const featuredFiles = node.featuredFiles ?? [];
 
   return (
     <div className="space-y-3">
@@ -390,6 +449,21 @@ function DirectoryPopoverBody({ node }: { node: DirectoryMapNodeDto }) {
         </div>
         <p className="pt-0.5 text-xs leading-relaxed text-foreground">{node.purpose}</p>
       </div>
+
+      {featuredFiles.length > 0 ? (
+        <div>
+          <h4 className="mb-1 text-[11px] font-medium text-muted-foreground">
+            Config &amp; Key Files
+          </h4>
+          <div className="flex flex-wrap gap-1">
+            {featuredFiles.map((file) => (
+              <Badge key={file.path} variant="outline" className="font-mono text-[10px]">
+                {file.name}
+              </Badge>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       <CountGroup title="Module Roles Inside" counts={node.roleCounts} />
       <CountGroup title="Languages" counts={node.languageCounts} />
@@ -437,9 +511,15 @@ function buildCompactDirectoryTree(directories: DirectoryMapNodeDto[]): Director
     node.children.sort((a, b) => a.path.localeCompare(b.path));
     node.children = node.children.map(compressNode);
 
+    const hasFeaturedFiles = (node.featuredFiles?.length ?? 0) > 0;
     const isRootOrWorkspace =
       node.path === '.' || node.path === 'apps' || node.path === 'packages';
-    if (!isRootOrWorkspace && node.directFileCount === 0 && node.children.length === 1) {
+    if (
+      !isRootOrWorkspace &&
+      node.directFileCount === 0 &&
+      !hasFeaturedFiles &&
+      node.children.length === 1
+    ) {
       const onlyChild = node.children[0]!;
       return {
         ...onlyChild,
@@ -462,11 +542,17 @@ function filterDirectoryTree(
 
   return nodes.flatMap((node) => {
     const children = filterDirectoryTree(node.children, query, layerFilter);
+    const matchesFeaturedFile =
+      query.length > 0 &&
+      (node.featuredFiles ?? []).some(
+        (f) => f.name.toLowerCase().includes(query) || f.path.toLowerCase().includes(query),
+      );
     const matchesQuery =
       !query ||
       node.path.toLowerCase().includes(query) ||
       node.displayName.toLowerCase().includes(query) ||
-      node.purpose.toLowerCase().includes(query);
+      node.purpose.toLowerCase().includes(query) ||
+      matchesFeaturedFile;
     const matchesLayer = layerFilter === 'all' || (node.layer ?? 'unknown') === layerFilter;
     if (!(matchesQuery && matchesLayer) && children.length === 0) return [];
     return [{ ...node, children }];

@@ -14,6 +14,31 @@ import {
 } from '@/component/ui';
 import { useScanModal } from './hooks/use-scan-modal';
 
+const SCAN_PHASE_LABELS: Record<string, string> = {
+  walking: 'Files',
+  technology: 'Tech',
+  git: 'Git',
+  ast: 'AST',
+  db: 'DB',
+  linking: 'Link',
+  conventions: 'Rules',
+  llm: 'Flows',
+  storage: 'Save',
+  completed: 'Done',
+};
+
+const ORDERED_SCAN_PHASES = [
+  'walking',
+  'technology',
+  'git',
+  'ast',
+  'db',
+  'linking',
+  'conventions',
+  'llm',
+  'storage',
+] as const;
+
 export function ScanModal() {
   const {
     open,
@@ -138,15 +163,42 @@ export function ScanModal() {
           </div>
 
           {isScanning ? (
-            <div className="space-y-2 rounded-lg border border-border bg-background/70 p-3">
+            <div className="space-y-2.5 rounded-lg border border-border bg-background/70 p-3">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-foreground">
-                  Phase: <span className="text-indigo-400">{scanProgress.phase}</span> —{' '}
-                  {scanProgress.message}
+                  Phase:{' '}
+                  <span className="text-indigo-400">
+                    {SCAN_PHASE_LABELS[scanProgress.phase] ?? scanProgress.phase}
+                  </span>{' '}
+                  — {scanProgress.message}
                 </span>
-                <span className="text-muted-foreground">{scanProgress.percent}%</span>
+                <span className="tabular-nums text-muted-foreground">{scanProgress.percent}%</span>
               </div>
               <Progress value={scanProgress.percent} />
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                {ORDERED_SCAN_PHASES.map((phaseKey) => {
+                  const activeIdx = ORDERED_SCAN_PHASES.indexOf(
+                    scanProgress.phase as (typeof ORDERED_SCAN_PHASES)[number],
+                  );
+                  const stepIdx = ORDERED_SCAN_PHASES.indexOf(phaseKey);
+                  const isDone = scanProgress.phase === 'completed' || (activeIdx >= 0 && stepIdx < activeIdx);
+                  const isCurrent = scanProgress.phase === phaseKey;
+                  return (
+                    <span
+                      key={phaseKey}
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                        isCurrent
+                          ? 'bg-indigo-500/25 text-indigo-300 ring-1 ring-indigo-500/50'
+                          : isDone
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : 'bg-muted/50 text-muted-foreground'
+                      }`}
+                    >
+                      {SCAN_PHASE_LABELS[phaseKey]}
+                    </span>
+                  );
+                })}
+              </div>
             </div>
           ) : null}
 

@@ -1,4 +1,3 @@
-import { RefreshCw } from 'lucide-react';
 import {
   DirectoryMapCard,
   EmptyProjectState,
@@ -6,7 +5,7 @@ import {
   ProjectMetricsGrid,
   TechnologyProfileCard,
 } from '@/component/shared';
-import { Badge, Button, Card, CardContent } from '@/component/ui';
+import { Badge, Card, CardContent } from '@/component/ui';
 import { ConventionsCard } from './components/ConventionsCard';
 import { DatabaseOverviewCard } from './components/DatabaseOverviewCard';
 import { useProjectOverview } from './hooks/use-project-overview';
@@ -18,8 +17,8 @@ export function ProjectOverview() {
     directoryMap,
     directoryMapIsLoading,
     directoryMapError,
-    isRefreshing,
-    refresh,
+    isRefreshingDirectory,
+    refreshDirectoryMap,
   } = useProjectOverview();
 
   const technologyProfile = overview?.technologyProfile ?? activeProject?.technologyProfile ?? null;
@@ -30,14 +29,6 @@ export function ProjectOverview() {
         title="Project"
         highlight="Overview"
         description="Inspect project type (FE/BE/Fullstack), technology stack, normalized directory architecture, database diagram, and code/Git conventions."
-        actions={
-          activeProject ? (
-            <Button variant="outline" disabled={isRefreshing} onClick={() => void refresh()}>
-              <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-              Refresh
-            </Button>
-          ) : null
-        }
       />
 
       {!activeProject ? (
@@ -85,8 +76,8 @@ export function ProjectOverview() {
             directoryMap={directoryMap}
             isLoading={directoryMapIsLoading}
             error={directoryMapError}
-            isRefreshing={isRefreshing}
-            onRefresh={() => void refresh()}
+            isRefreshing={isRefreshingDirectory}
+            onRefresh={() => void refreshDirectoryMap()}
           />
         </>
       )}

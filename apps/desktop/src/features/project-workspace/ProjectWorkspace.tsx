@@ -6,6 +6,7 @@ import {
   Network,
   PackageCheck,
   RefreshCw,
+  RotateCcw,
 } from 'lucide-react';
 import { EmptyProjectState, ProjectMetricsGrid } from '@/component/shared';
 import {
@@ -15,11 +16,15 @@ import {
   TabsContent,
   TabsList,
   TabsTrigger,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from '@/component/ui';
 import { FlowExplorer } from '@/features/flow-explorer';
 import { ProjectOverview } from '@/features/project-overview';
 import { ContextPackPreviewCard } from './components/ContextPackPreviewCard';
 import { IntegrationPanelCard } from './components/IntegrationPanelCard';
+import { SyncChangesCard } from './components/SyncChangesCard';
 import { TaskBundleCard } from './components/TaskBundleCard';
 import { useProjectWorkspace } from './hooks/use-project-workspace';
 
@@ -29,6 +34,7 @@ export function ProjectWorkspace() {
     integrationStatus,
     contextPack,
     syncMutation,
+    rescanMutation,
     compileMutation,
     installHooksMutation,
     watcherMutation,
@@ -81,15 +87,36 @@ export function ProjectWorkspace() {
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <Button
+            size="sm"
             variant="secondary"
-            disabled={syncMutation.isPending}
+            disabled={syncMutation.isPending || rescanMutation.isPending}
             onClick={() => syncMutation.mutate()}
           >
             <RefreshCw className={`h-4 w-4 ${syncMutation.isPending ? 'animate-spin' : ''}`} />
-            {syncMutation.isPending ? 'Syncing...' : 'Incremental Sync'}
+            {syncMutation.isPending ? 'Syncing...' : 'Sync Changes'}
           </Button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={rescanMutation.isPending || syncMutation.isPending}
+                onClick={() => rescanMutation.mutate()}
+              >
+                <RotateCcw
+                  className={`h-3.5 w-3.5 ${rescanMutation.isPending ? 'animate-spin' : ''}`}
+                />
+                {rescanMutation.isPending ? 'Rescanning...' : 'Full Rescan'}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              Re-scan all files, AST symbols, DB schemas, and Git history
+            </TooltipContent>
+          </Tooltip>
         </div>
       </div>
+
+      <SyncChangesCard report={activeProject.latestSyncReport ?? null} />
 
       <Tabs defaultValue="overview" className="space-y-5">
         <TabsList className="h-auto flex-wrap gap-1 p-1">
