@@ -23,8 +23,17 @@ import {
   WatcherStatusDtoSchema,
   WatcherToggleRequestSchema,
 } from '@repo-brain/contracts';
-import { ConventionInspector, ProjectProfiler } from '@repo-brain/analyzer-project';
-import { DEFAULT_EXCLUDE_DIRS, mergeDbEntities } from '@repo-brain/core-domain';
+import {
+  ConventionInspector,
+  ProjectProfiler,
+  createBusinessCapabilitiesBuilder,
+} from '@repo-brain/analyzer-project';
+import {
+  autoResolveConflicts,
+  buildArchitectureHygieneSummary,
+  DEFAULT_EXCLUDE_DIRS,
+  mergeDbEntities,
+} from '@repo-brain/core-domain';
 import {
   getProjectIntegrationStatus,
   installProjectGitHooks,
@@ -47,6 +56,7 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
   const workerPool = new ScanWorkerPool();
   const conventionInspector = new ConventionInspector();
   const projectProfiler = new ProjectProfiler();
+  const buildBusinessCapabilities = createBusinessCapabilitiesBuilder();
   let compileForSync: ((project: ManagedProject) => Promise<void>) | null = null;
 
   const watcherManager = new WorkspaceWatcherManager(async (projectId, changedRelativePaths) => {
@@ -218,14 +228,42 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
         technologyProfile = await projectProfiler.analyzeProject(project.rootPath, []);
         await project.repository.saveTechnologyProfile(technologyProfile);
       }
+      if (technologyProfile && !technologyProfile.businessCapabilities) {
+        const flows = await project.repository.getBusinessFlows();
+        technologyProfile = {
+          ...technologyProfile,
+          businessCapabilities: await buildBusinessCapabilities({
+            projectRoot: project.rootPath,
+            technologyProfile,
+            flows,
+            dbEntities,
+          }),
+        };
+        await project.repository.saveTechnologyProfile(technologyProfile);
+      }
+
+      const [allFiles, rawConflicts] = await Promise.all([
+        project.repository.getFiles(),
+        project.repository.getConflicts(),
+      ]);
+      const resolvedConflicts = autoResolveConflicts(rawConflicts);
+      if (rawConflicts.some((c) => c.resolution === 'pending') && resolvedConflicts.length > 0) {
+        await project.repository.upsertConflicts(resolvedConflicts);
+      }
+      const architectureHygiene = buildArchitectureHygieneSummary({
+        files: allFiles,
+        conflicts: resolvedConflicts,
+      });
 
       return ProjectOverviewDtoSchema.parse({
         ...summary,
+        pendingConflictsCount: resolvedConflicts.filter((c) => c.resolution === 'pending').length,
         technologyProfile,
         architectureSummary: project.metadata.architectureSummary ?? null,
         directoryMap: directoryMapDto,
         dbEntities,
         conventions,
+        architectureHygiene,
       });
     },
   );
@@ -400,6 +438,29 @@ export async function createDaemonServer(registry: ProjectRegistry): Promise<{
           filesCount: output.filesCount,
           durationMs: output.durationMs,
         });
+
+        if (parsed.data.autoCompile) {
+          try {
+            const compileRes = await compileProjectAndBroadcast(project);
+            if (!compileRes.ok) {
+              logger.warn({
+                component: 'daemon.http',
+                correlationId,
+                projectId: project.id,
+                err: compileRes.error.message,
+                msg: 'Auto-compile after scan failed',
+              });
+            }
+          } catch (compileErr) {
+            logger.warn({
+              component: 'daemon.http',
+              correlationId,
+              projectId: project.id,
+              err: compileErr instanceof Error ? compileErr.message : String(compileErr),
+              msg: 'Auto-compile after scan threw unexpectedly',
+            });
+          }
+        }
 
         const summary = await buildProjectSummary(project);
         return { project: summary, scan: output };

@@ -6,6 +6,7 @@ import {
   ConventionInspector,
   DirectoryMapBuilder,
   ProjectProfiler,
+  createBusinessCapabilitiesBuilder,
 } from '@repo-brain/analyzer-project';
 import {
   RunFullScanUseCase,
@@ -46,6 +47,7 @@ async function run(): Promise<void> {
       new GitIntelligenceMiner(),
       new VercelLlmSynthesizer(),
       new ProjectProfiler(),
+      createBusinessCapabilitiesBuilder(),
     );
 
     const result = await useCase.execute({

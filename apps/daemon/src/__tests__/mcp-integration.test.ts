@@ -117,10 +117,12 @@ export function registerPaymentRoutes(app: { post: (p: string, fn: unknown) => v
       const scanRes = await app.inject({
         method: 'POST',
         url: '/projects/scan',
-        payload: { projectRoot: repoRoot, llmMode: 'deterministic-only' },
+        payload: { projectRoot: repoRoot, llmMode: 'deterministic-only', autoCompile: true },
       });
       expect(scanRes.statusCode).toBe(200);
-      const projectId = (scanRes.json() as { project: { id: string } }).project.id;
+      const scanBody = scanRes.json() as { project: { id: string; compiledAt: string | null } };
+      const projectId = scanBody.project.id;
+      expect(scanBody.project.compiledAt).toBeTruthy();
 
       const compileRes = await app.inject({
         method: 'POST',
@@ -151,6 +153,17 @@ export function registerPaymentRoutes(app: { post: (p: string, fn: unknown) => v
       );
       expect(playbook.playbookMarkdown).toContain('App 2 Task Routing & Business Flows');
       expect(playbook.playbookMarkdown).toContain('POST /payments');
+
+      // 2b. get_project_playbook filtered by domain keeps full feature block lines
+      const domainPlaybookRaw = await client.callTool({
+        name: 'get_project_playbook',
+        arguments: { domains: ['payments'] },
+      });
+      const domainPlaybook = GetProjectPlaybookOutputSchema.parse(
+        extractJsonToolText(domainPlaybookRaw as { content?: Array<{ type: string; text?: string }> }),
+      );
+      expect(domainPlaybook.playbookMarkdown).toContain('POST /payments');
+      expect(domainPlaybook.playbookMarkdown).toContain('payment-service.ts');
 
       // 3. query_impact_subgraph
       const impactRaw = await client.callTool({
@@ -199,6 +212,16 @@ export function registerPaymentRoutes(app: { post: (p: string, fn: unknown) => v
       expect(taskPlan.impactFiles).toContain('src/payments/payment-service.ts');
       expect(taskPlan.matchedFlows.length).toBeGreaterThanOrEqual(1);
       expect(taskPlan.verificationProfiles.length).toBeGreaterThanOrEqual(1);
+      expect(taskPlan.codingStandardHints).toBeDefined();
+
+      const tightBudgetRaw = await client.callTool({
+        name: 'plan_task_context',
+        arguments: { task: 'Update chargeCustomer payment flow', maxTokens: 450 },
+      });
+      const tightBudget = PlanTaskContextOutputSchema.parse(
+        extractJsonToolText(tightBudgetRaw as { content?: Array<{ type: string; text?: string }> }),
+      );
+      expect(tightBudget.estimatedTokens).toBeLessThanOrEqual(450);
 
       const bundleHttp = await app.inject({
         method: 'POST',

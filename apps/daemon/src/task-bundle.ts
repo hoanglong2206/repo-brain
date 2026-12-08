@@ -8,7 +8,11 @@ import {
   type ProjectSpecPack,
   type VerificationProfileEntry,
 } from '@repo-brain/contracts';
-import { mergeDbEntities } from '@repo-brain/core-domain';
+import {
+  autoResolveConflicts,
+  buildArchitecturalGuardrails,
+  mergeDbEntities,
+} from '@repo-brain/core-domain';
 import type { ManagedProject } from './project-registry.js';
 
 export async function buildTaskContextBundle(
@@ -40,19 +44,40 @@ export async function buildTaskContextBundle(
     ? (JSON.parse(readFileSync(dbPath, 'utf8')) as Partial<DbSchemaPack>)
     : null;
 
-  const allFlows = await project.repository.getBusinessFlows();
-  const impactFileSet = new Set(subgraph.files);
+  const [allFlows, allFiles] = await Promise.all([
+    project.repository.getBusinessFlows(),
+    project.repository.getFiles(),
+  ]);
+  const legacyFileSet = new Set(allFiles.filter((f) => f.isLegacy).map((f) => f.path));
+  const impactFileSet = new Set(subgraph.files.filter((f) => !legacyFileSet.has(f)));
   const matchedFlowIds = new Set((subgraph.matchedFlows ?? []).map((f) => f.id));
 
   const matchedFlows = allFlows
-    .filter((flow) => {
-      if (matchedFlowIds.has(flow.id)) return true;
-      if (flow.pathNodes.some((n) => impactFileSet.has(n))) return true;
-      const hay = `${flow.name} ${flow.domain} ${flow.summary}`.toLowerCase();
-      return matchedKeywords.some((kw) => hay.includes(kw));
+    .map((flow) => {
+      const fileNodesInFlow = flow.pathNodes.filter(
+        (n) => !n.startsWith('db::') && !n.startsWith('route::'),
+      );
+      if (fileNodesInFlow.length > 0 && fileNodesInFlow.every((n) => legacyFileSet.has(n))) {
+        return null;
+      }
+      let score = matchedFlowIds.has(flow.id) ? 6 : 0;
+      for (const n of fileNodesInFlow) {
+        if (impactFileSet.has(n)) score += 3;
+      }
+      const lowerDomain = flow.domain.toLowerCase();
+      const lowerName = flow.name.toLowerCase();
+      const lowerSummary = flow.summary.toLowerCase();
+      for (const kw of matchedKeywords) {
+        if (lowerDomain.includes(kw)) score += 3;
+        if (lowerName.includes(kw)) score += 2;
+        if (lowerSummary.includes(kw)) score += 1;
+      }
+      return score > 0 ? { flow, score } : null;
     })
+    .filter((item): item is { flow: (typeof allFlows)[number]; score: number } => item !== null)
+    .sort((a, b) => b.score - a.score)
     .slice(0, 12)
-    .map((flow) => ({
+    .map(({ flow }) => ({
       id: flow.id,
       name: flow.name,
       domain: flow.domain,
@@ -65,16 +90,21 @@ export async function buildTaskContextBundle(
     for (const node of flow.pathNodes) {
       if (node.startsWith('db::')) {
         flowDbNames.add(node.slice(4).toLowerCase());
-      } else if (!node.startsWith('route::')) {
+      } else if (!node.startsWith('route::') && !legacyFileSet.has(node)) {
         flowFiles.add(node);
       }
     }
   }
 
-  const combinedImpactFiles = Array.from(new Set([...subgraph.files, ...flowFiles])).slice(0, 40);
+  const combinedImpactFiles = Array.from(new Set([...impactFileSet, ...flowFiles])).slice(0, 40);
 
   const keySignatures = subgraph.symbols
-    .filter((sym) => sym.exported || sym.kind === 'route')
+    .filter((sym) => !legacyFileSet.has(sym.filePath) && (sym.exported || sym.kind === 'route'))
+    .sort((a, b) => {
+      const aInFlow = flowFiles.has(a.filePath) ? 0 : 1;
+      const bInFlow = flowFiles.has(b.filePath) ? 0 : 1;
+      return aInFlow - bInFlow;
+    })
     .slice(0, 35)
     .map((sym) => ({
       filePath: sym.filePath,
@@ -130,7 +160,30 @@ export async function buildTaskContextBundle(
     return combinedImpactFiles.some((f) => f.replace(/\\/g, '/').startsWith(prefix));
   });
 
-  const payloadWithoutTokens = {
+  const resolvedConflicts = autoResolveConflicts(await project.repository.getConflicts());
+  const architecturalGuardrails = (
+    specPack?.architecturalGuardrails ?? buildArchitecturalGuardrails(resolvedConflicts)
+  ).slice(0, 5);
+  const allLegacyFiles = specPack?.legacyIgnore ?? [...legacyFileSet];
+
+  const conventionsRecord =
+    specPack?.codeConventions && typeof specPack.codeConventions === 'object'
+      ? (specPack.codeConventions as {
+          fileNaming?: { style?: string };
+          loggingConvention?: { library?: string };
+          gitConventions?: { commitFormat?: string };
+        })
+      : null;
+  const codingStandardHints =
+    conventionsRecord || specPack?.gitRules?.commitFormat
+      ? {
+          fileNamingStyle: conventionsRecord?.fileNaming?.style,
+          loggingLibrary: conventionsRecord?.loggingConvention?.library,
+          commitFormat: specPack?.gitRules?.commitFormat ?? conventionsRecord?.gitConventions?.commitFormat,
+        }
+      : undefined;
+
+  const payload = {
     task: params.task,
     matchedKeywords,
     matchedFlows,
@@ -138,17 +191,69 @@ export async function buildTaskContextBundle(
     keySignatures,
     dbImpactTables,
     whereToCreate: specPack?.normalizedDirectoryStructure?.whereToCreate ?? {},
+    whereToCreateByScope: specPack?.normalizedDirectoryStructure?.whereToCreateByScope,
+    codingStandardHints,
     nextMigrationSequence: dbPack?.nextMigrationSequence ?? null,
     matchedExemplars: exemplars,
     verificationProfiles: verificationProfiles.length > 0 ? verificationProfiles : allVerification,
     hotspotWarnings: subgraph.hotspotWarnings,
+    architecturalGuardrails,
+    legacyIgnore: allLegacyFiles.slice(0, 15),
     truncated: subgraph.truncated,
   };
 
-  const estimatedTokens = Math.ceil(JSON.stringify(payloadWithoutTokens).length / 4);
+  const estimateTokens = (obj: unknown): number => Math.ceil(JSON.stringify(obj).length / 4);
+  const trimSteps: Array<() => void> = [
+    () => {
+      payload.keySignatures = payload.keySignatures.slice(0, 8);
+    },
+    () => {
+      payload.impactFiles = payload.impactFiles.slice(0, 10);
+    },
+    () => {
+      payload.dbImpactTables = payload.dbImpactTables
+        .slice(0, 4)
+        .map((t) => ({ ...t, columns: t.columns.slice(0, 8) }));
+    },
+    () => {
+      payload.matchedFlows = payload.matchedFlows.slice(0, 3);
+    },
+    () => {
+      payload.legacyIgnore = payload.legacyIgnore.slice(0, 3);
+      payload.hotspotWarnings = payload.hotspotWarnings.slice(0, 3);
+      payload.matchedExemplars = payload.matchedExemplars.slice(0, 1);
+      payload.whereToCreateByScope = undefined;
+    },
+    () => {
+      payload.keySignatures = payload.keySignatures.slice(0, 2);
+      payload.dbImpactTables = payload.dbImpactTables
+        .slice(0, 1)
+        .map((t) => ({ ...t, columns: t.columns.slice(0, 4) }));
+      payload.impactFiles = payload.impactFiles.slice(0, 4);
+    },
+    () => {
+      payload.codingStandardHints = undefined;
+      payload.architecturalGuardrails = payload.architecturalGuardrails.slice(0, 1);
+      payload.verificationProfiles = payload.verificationProfiles.slice(0, 1);
+      payload.matchedFlows = payload.matchedFlows.slice(0, 1);
+      payload.matchedExemplars = [];
+    },
+    () => {
+      payload.keySignatures = [];
+      payload.dbImpactTables = [];
+      payload.impactFiles = payload.impactFiles.slice(0, 2);
+    },
+  ];
+  for (const step of trimSteps) {
+    if (estimateTokens(payload) <= maxTokens) break;
+    step();
+    payload.truncated = true;
+  }
+
+  const estimatedTokens = estimateTokens(payload);
 
   return PlanTaskContextOutputSchema.parse({
-    ...payloadWithoutTokens,
+    ...payload,
     estimatedTokens,
   });
 }

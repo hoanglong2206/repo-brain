@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
@@ -46,15 +46,7 @@ export function createRepoBrainMcpServer(
           : `# ${project.name} Business Flows (Uncompiled)\n\n${project.metadata.architectureSummary ?? 'Run scan and compile to generate BUSINESS_FLOWS.md.'}`;
 
       if (domains && domains.length > 0) {
-        const lines = playbookMarkdown.split('\n');
-        const filtered = lines.filter(
-          (line) =>
-            line.startsWith('#') ||
-            domains.some((d) => line.toLowerCase().includes(d.toLowerCase())),
-        );
-        if (filtered.length > 0) {
-          playbookMarkdown = filtered.join('\n');
-        }
+        playbookMarkdown = filterPlaybookByDomains(playbookMarkdown, sharedDir, domains);
       }
 
       const flows = await project.repository.getBusinessFlows();
@@ -245,4 +237,77 @@ export function createRepoBrainMcpServer(
   );
 
   return server;
+}
+
+function filterPlaybookByDomains(markdown: string, sharedDir: string, domains: string[]): string {
+  const needles = domains.map((d) => d.trim().toLowerCase()).filter(Boolean);
+  if (needles.length === 0) return markdown;
+  const matchesNeedles = (text: string): boolean => {
+    const lower = text.toLowerCase();
+    return needles.some((needle) => lower.includes(needle));
+  };
+
+  const lines = markdown.split(/\r?\n/);
+  const kept: string[] = [];
+  let currentH2 = '';
+  let featureBlock: string[] = [];
+
+  const flushFeatureBlock = () => {
+    if (featureBlock.length === 0) return;
+    if (matchesNeedles(featureBlock.join('\n'))) {
+      kept.push(...featureBlock);
+    }
+    featureBlock = [];
+  };
+
+  for (const line of lines) {
+    if (line.startsWith('## ')) {
+      flushFeatureBlock();
+      currentH2 = line;
+      kept.push(line);
+      continue;
+    }
+
+    if (currentH2.startsWith('## 4.') && line.startsWith('### ')) {
+      flushFeatureBlock();
+      featureBlock.push(line);
+      continue;
+    }
+
+    if (featureBlock.length > 0) {
+      featureBlock.push(line);
+      continue;
+    }
+
+    if (currentH2.startsWith('## 2.') && line.startsWith('|')) {
+      const isHeader = line.startsWith('| Feature') || line.startsWith('| :---');
+      if (isHeader || matchesNeedles(line)) {
+        kept.push(line);
+      }
+      continue;
+    }
+
+    if (currentH2.startsWith('## 5.') && line.startsWith('- ')) {
+      if (matchesNeedles(line)) kept.push(line);
+      continue;
+    }
+
+    kept.push(line);
+  }
+  flushFeatureBlock();
+
+  const featuresDir = join(sharedDir, 'features');
+  const shardContents: string[] = [];
+  if (existsSync(featuresDir)) {
+    for (const fileName of readdirSync(featuresDir).sort()) {
+      if (!fileName.endsWith('.md')) continue;
+      if (matchesNeedles(fileName)) {
+        shardContents.push(readFileSync(join(featuresDir, fileName), 'utf8'));
+      }
+    }
+  }
+
+  return shardContents.length > 0
+    ? `${kept.join('\n').trimEnd()}\n\n${shardContents.join('\n\n')}`
+    : kept.join('\n');
 }
