@@ -7,6 +7,7 @@ import type {
   SyncState,
 } from '../entities/graph.js';
 import { domainError, err, ok, type Result } from '../entities/result.js';
+import type { BusinessCapabilitiesBuilder } from '../entities/technology-profile.js';
 import type { IDbExtractor } from '../ports/db-extractor.js';
 import type { GitDiffEntry, IGitMiner } from '../ports/git-miner.js';
 import type { IGraphRepository } from '../ports/graph-repository.js';
@@ -14,6 +15,7 @@ import type { ILanguageExtractor } from '../ports/language-extractor.js';
 import type { ILlmSynthesizer, LlmMode } from '../ports/llm-synthesizer.js';
 import type { IProjectProfiler } from '../ports/project-profiler.js';
 import type { IWorkspaceReader } from '../ports/workspace-reader.js';
+import { autoResolveConflicts, classifyAutoLegacyFile } from './architecture-hygiene.js';
 import { type FileLinkMetadata, linkCrossFileGraph } from './graph-linker.js';
 import {
   DEFAULT_EXCLUDE_DIRS,
@@ -166,6 +168,7 @@ export class RunIncrementalSyncUseCase {
     private readonly gitMiner: IGitMiner,
     private readonly llmSynthesizer: ILlmSynthesizer,
     private readonly projectProfiler: IProjectProfiler,
+    private readonly buildBusinessCapabilities?: BusinessCapabilitiesBuilder,
   ) {}
 
   async execute(input: RunIncrementalSyncInput): Promise<Result<RunIncrementalSyncOutput>> {
@@ -310,6 +313,16 @@ export class RunIncrementalSyncUseCase {
           dbExtractors: this.dbExtractors,
         });
 
+        const pathLegacyReason = classifyAutoLegacyFile(bundle.fileNode, {
+          incomingFilesCount: 1,
+          hasRouteSymbol: bundle.symbols.some((s) => s.kind === 'route'),
+          recencyScore: 1,
+          patternTags: bundle.patternTags,
+        });
+        if (pathLegacyReason && !bundle.fileNode.isLegacy) {
+          bundle.fileNode = { ...bundle.fileNode, isLegacy: true };
+        }
+
         await this.graphRepository.upsertFiles([bundle.fileNode]);
         await this.graphRepository.replaceFileSymbols(relPath, bundle.symbols);
         if (bundle.dbEntities.length > 0) {
@@ -391,6 +404,11 @@ export class RunIncrementalSyncUseCase {
         }
       }
 
+      const existingConflicts = await this.graphRepository.getConflicts();
+      if (existingConflicts.some((c) => c.resolution === 'pending')) {
+        await this.graphRepository.upsertConflicts(autoResolveConflicts(existingConflicts));
+      }
+
       const afterSymbols = await this.graphRepository.getSymbolsByFiles(affectedList);
       const afterEdges = (await this.graphRepository.getAllEdges()).filter((e) =>
         afterSymbols.some((s) => s.id === e.sourceId),
@@ -446,6 +464,22 @@ export class RunIncrementalSyncUseCase {
         input.projectRoot,
         DEFAULT_EXCLUDE_DIRS,
       );
+      if (this.buildBusinessCapabilities) {
+        try {
+          const [flowsNow, dbNow] = await Promise.all([
+            this.graphRepository.getBusinessFlows(),
+            this.graphRepository.getDbEntities(),
+          ]);
+          technologyProfile.businessCapabilities = await this.buildBusinessCapabilities({
+            projectRoot: input.projectRoot,
+            technologyProfile,
+            flows: flowsNow,
+            dbEntities: dbNow,
+          });
+        } catch {
+          // best-effort summary
+        }
+      }
       await this.graphRepository.saveTechnologyProfile(technologyProfile);
       await this.graphRepository.saveSyncState(updatedState);
 

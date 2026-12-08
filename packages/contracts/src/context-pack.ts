@@ -1,4 +1,30 @@
 import { z } from 'zod';
+import { ConflictCategorySchema, ConflictResolutionSchema } from './graph.js';
+
+export const ArchitecturalGuardrailSchema = z.object({
+  id: z.string(),
+  category: ConflictCategorySchema,
+  preferredPattern: z.string(),
+  avoidPattern: z.string(),
+  rationale: z.string(),
+  resolution: ConflictResolutionSchema,
+  legacyFilesSample: z.array(z.string()),
+});
+export type ArchitecturalGuardrailDto = z.infer<typeof ArchitecturalGuardrailSchema>;
+
+export const ArchitectureHygieneDtoSchema = z.object({
+  autoResolvedConflictsCount: z.number().int().nonnegative(),
+  autoIsolatedLegacyFilesCount: z.number().int().nonnegative(),
+  isolatedLegacyFiles: z.array(
+    z.object({
+      path: z.string(),
+      reason: z.string(),
+    }),
+  ),
+  guardrails: z.array(ArchitecturalGuardrailSchema),
+  generatedAt: z.string(),
+});
+export type ArchitectureHygieneDto = z.infer<typeof ArchitectureHygieneDtoSchema>;
 
 export const NamingConventionEntrySchema = z.object({
   scope: z.string(),
@@ -82,6 +108,7 @@ export const ProjectSpecPackSchema = z.object({
   projectName: z.string(),
   architectureOverview: z.string(),
   projectClassification: z.unknown().nullable().optional(),
+  businessCapabilities: z.unknown().nullable().optional(),
   techStack: z.object({
     languages: z.array(z.string()),
     frameworks: z.array(z.string()),
@@ -110,6 +137,8 @@ export const ProjectSpecPackSchema = z.object({
   }),
   exemplars: z.array(ExemplarEntrySchema),
   verificationProfiles: z.array(VerificationProfileEntrySchema),
+  architecturalGuardrails: z.array(ArchitecturalGuardrailSchema).optional(),
+  legacyIgnore: z.array(z.string()).optional(),
 });
 export type ProjectSpecPack = z.infer<typeof ProjectSpecPackSchema>;
 

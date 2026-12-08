@@ -96,6 +96,15 @@ export const BusinessFlowDtoSchema = z.object({
 });
 export type BusinessFlowDto = z.infer<typeof BusinessFlowDtoSchema>;
 
+export const ConflictCategorySchema = z.enum([
+  'naming',
+  'architecture',
+  'state-management',
+  'api-style',
+  'git-convention',
+]);
+export type ConflictCategoryDto = z.infer<typeof ConflictCategorySchema>;
+
 export const ConflictResolutionSchema = z.enum([
   'pending',
   'adopt_dominant',
@@ -106,7 +115,7 @@ export type ConflictResolution = z.infer<typeof ConflictResolutionSchema>;
 
 export const ConflictItemDtoSchema = z.object({
   id: z.string(),
-  category: z.enum(['naming', 'architecture', 'state-management', 'api-style', 'git-convention']),
+  category: ConflictCategorySchema,
   title: z.string(),
   description: z.string(),
   dominantPattern: z.string(),

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ArchitectureHygieneDtoSchema } from './context-pack.js';
 import { DirectoryMapDtoSchema } from './directory-map.js';
 import { ProjectSummaryDtoSchema } from './events.js';
 import { DbEntityDtoSchema } from './graph.js';
@@ -86,5 +87,6 @@ export const ProjectOverviewDtoSchema = ProjectSummaryDtoSchema.extend({
   directoryMap: DirectoryMapDtoSchema,
   dbEntities: z.array(DbEntityDtoSchema).default([]),
   conventions: ProjectConventionsSummaryDtoSchema.optional(),
+  architectureHygiene: ArchitectureHygieneDtoSchema.nullable().optional(),
 });
 export type ProjectOverviewDto = z.infer<typeof ProjectOverviewDtoSchema>;

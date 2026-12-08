@@ -1,3 +1,6 @@
+import type { DbEntity } from './graph.js';
+import type { BusinessFlow } from './knowledge.js';
+
 export type TechnologyCategory =
   | 'language'
   | 'framework'
@@ -39,6 +42,33 @@ export interface TechnologyFinding {
   parserSupported?: boolean;
 }
 
+export interface ProjectCapabilityItem {
+  domain: string;
+  label: string;
+  summary: string;
+  actions: string[];
+  apiCount: number;
+  uiCount: number;
+  backgroundCount: number;
+  tables: string[];
+  sampleEntrypoints: string[];
+}
+
+export interface ProjectBusinessCapabilities {
+  headline: string;
+  capabilities: ProjectCapabilityItem[];
+  externalIntegrations: string[];
+  readmeHighlights: string[];
+  generatedAt: string;
+}
+
+export type BusinessCapabilitiesBuilder = (params: {
+  projectRoot: string;
+  technologyProfile: TechnologyProfile;
+  flows: BusinessFlow[];
+  dbEntities: DbEntity[];
+}) => Promise<ProjectBusinessCapabilities>;
+
 export interface TechnologyProfile {
   detectedAt: string;
   sourceFilesCount: number;
@@ -46,4 +76,6 @@ export interface TechnologyProfile {
   findings: TechnologyFinding[];
   warnings: string[];
   classification?: ProjectClassification;
+  readmeHighlights?: string[];
+  businessCapabilities?: ProjectBusinessCapabilities;
 }

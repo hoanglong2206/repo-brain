@@ -10,6 +10,7 @@ import type { ContextPackInput } from '../entities/knowledge.js';
 import { domainError, err, ok, type Result } from '../entities/result.js';
 import type { CompileOutput, IContextCompiler, PreviewOutput } from '../ports/context-compiler.js';
 import type { IGraphRepository } from '../ports/graph-repository.js';
+import { autoResolveConflicts, buildArchitectureHygieneSummary } from './architecture-hygiene.js';
 
 export interface CompileContextPackInput {
   repoId?: string;
@@ -74,7 +75,12 @@ export class CompileContextPackUseCase {
       ]),
     ).sort();
 
-    const resolvedConflictsCount = conflicts.filter((c) => c.resolution !== 'pending').length;
+    const resolvedConflicts = autoResolveConflicts(conflicts);
+    const resolvedConflictsCount = resolvedConflicts.filter((c) => c.resolution !== 'pending').length;
+    const architectureHygiene = buildArchitectureHygieneSummary({
+      files,
+      conflicts: resolvedConflicts,
+    });
 
     return {
       projectRoot: input.projectRoot,
@@ -86,6 +92,8 @@ export class CompileContextPackUseCase {
       namingRules: input.namingRules ?? [],
       legacyIgnore,
       conflictsResolved: resolvedConflictsCount,
+      conflicts: resolvedConflicts,
+      architectureHygiene,
       gitRules: input.gitRules ?? {
         branchPatterns: ['feat/<name>', 'fix/<name>', 'refactor/<name>', 'chore/<name>'],
         commitMessageRegex: '^(feat|fix|refactor|docs|test|chore|perf|build)(\\([a-z0-9-]+\\))?: .+$',

@@ -4,7 +4,11 @@ import {
   DbEntityDtoSchema,
   SymbolNodeDtoSchema,
 } from './graph.js';
-import { ExemplarEntrySchema, VerificationProfileEntrySchema } from './context-pack.js';
+import {
+  ArchitecturalGuardrailSchema,
+  ExemplarEntrySchema,
+  VerificationProfileEntrySchema,
+} from './context-pack.js';
 
 export const GetProjectPlaybookInputSchema = z.object({
   domains: z.array(z.string()).optional(),
@@ -128,10 +132,20 @@ export const PlanTaskContextOutputSchema = z.object({
   keySignatures: z.array(TaskBundleSignatureSchema),
   dbImpactTables: z.array(TaskBundleDbImpactSchema),
   whereToCreate: z.record(z.string(), z.string()),
+  whereToCreateByScope: z.record(z.string(), z.record(z.string(), z.string())).optional(),
+  codingStandardHints: z
+    .object({
+      fileNamingStyle: z.string().optional(),
+      loggingLibrary: z.string().optional(),
+      commitFormat: z.string().optional(),
+    })
+    .optional(),
   nextMigrationSequence: z.string().nullable(),
   matchedExemplars: z.array(ExemplarEntrySchema),
   verificationProfiles: z.array(VerificationProfileEntrySchema),
   hotspotWarnings: z.array(ImpactHotspotWarningSchema),
+  architecturalGuardrails: z.array(ArchitecturalGuardrailSchema).optional(),
+  legacyIgnore: z.array(z.string()).optional(),
   estimatedTokens: z.number().int().nonnegative(),
   truncated: z.boolean(),
 });

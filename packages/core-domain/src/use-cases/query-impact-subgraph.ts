@@ -352,6 +352,17 @@ export class QueryImpactSubgraphUseCase {
       const flowSeedSymbolIds: string[] = [];
       if (matchedKeywords.length > 0) {
         for (const flow of allFlows) {
+          const fileNodesInFlow = flow.pathNodes.filter(
+            (n) => !n.startsWith('db::') && !n.startsWith('route::'),
+          );
+          const allFlowFilesLegacy =
+            fileNodesInFlow.length > 0 &&
+            fileNodesInFlow.every((n) => fileMetaMap.get(n.split('::')[0] ?? n)?.isLegacy);
+          if (allFlowFilesLegacy) {
+            excludedLegacyFilesCount += 1;
+            continue;
+          }
+
           const hits = countKeywordHits(
             `${flow.name} ${flow.domain} ${flow.summary} ${flow.pathNodes.join(' ')}`,
             matchedKeywords,

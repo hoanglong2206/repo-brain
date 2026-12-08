@@ -55,6 +55,28 @@ export const TechnologyFindingDtoSchema = z.object({
 });
 export type TechnologyFindingDto = z.infer<typeof TechnologyFindingDtoSchema>;
 
+export const ProjectCapabilityItemDtoSchema = z.object({
+  domain: z.string(),
+  label: z.string(),
+  summary: z.string(),
+  actions: z.array(z.string()),
+  apiCount: z.number().int().nonnegative(),
+  uiCount: z.number().int().nonnegative(),
+  backgroundCount: z.number().int().nonnegative(),
+  tables: z.array(z.string()),
+  sampleEntrypoints: z.array(z.string()),
+});
+export type ProjectCapabilityItemDto = z.infer<typeof ProjectCapabilityItemDtoSchema>;
+
+export const ProjectBusinessCapabilitiesDtoSchema = z.object({
+  headline: z.string(),
+  capabilities: z.array(ProjectCapabilityItemDtoSchema),
+  externalIntegrations: z.array(z.string()),
+  readmeHighlights: z.array(z.string()),
+  generatedAt: z.string(),
+});
+export type ProjectBusinessCapabilitiesDto = z.infer<typeof ProjectBusinessCapabilitiesDtoSchema>;
+
 export const TechnologyProfileDtoSchema = z.object({
   detectedAt: z.string(),
   sourceFilesCount: z.number().int().nonnegative(),
@@ -62,5 +84,7 @@ export const TechnologyProfileDtoSchema = z.object({
   findings: z.array(TechnologyFindingDtoSchema),
   warnings: z.array(z.string()),
   classification: ProjectClassificationDtoSchema.optional(),
+  readmeHighlights: z.array(z.string()).optional(),
+  businessCapabilities: ProjectBusinessCapabilitiesDtoSchema.optional(),
 });
 export type TechnologyProfileDto = z.infer<typeof TechnologyProfileDtoSchema>;

@@ -39,6 +39,7 @@ export const TriggerScanRequestSchema = z.object({
   projectRoot: z.string().min(1),
   llmMode: LlmModeSchema.optional(),
   forceFull: z.boolean().default(false),
+  autoCompile: z.boolean().default(false),
 });
 export type TriggerScanRequest = z.infer<typeof TriggerScanRequestSchema>;
 

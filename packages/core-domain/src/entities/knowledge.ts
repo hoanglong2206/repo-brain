@@ -2,6 +2,9 @@ import type { DirectoryMap } from './directory-map.js';
 import type {
   CoChangePair,
   CodeEdge,
+  ConflictCategory,
+  ConflictItem,
+  ConflictResolution,
   DbEntity,
   FileNode,
   SymbolNode,
@@ -64,6 +67,24 @@ export interface VerificationProfileItem {
   };
 }
 
+export interface ArchitecturalGuardrail {
+  id: string;
+  category: ConflictCategory;
+  preferredPattern: string;
+  avoidPattern: string;
+  rationale: string;
+  resolution: ConflictResolution;
+  legacyFilesSample: string[];
+}
+
+export interface ArchitectureHygieneSummary {
+  autoResolvedConflictsCount: number;
+  autoIsolatedLegacyFilesCount: number;
+  isolatedLegacyFiles: Array<{ path: string; reason: string }>;
+  guardrails: ArchitecturalGuardrail[];
+  generatedAt: string;
+}
+
 export interface ContextPackInput {
   projectRoot: string;
   projectName: string;
@@ -72,6 +93,8 @@ export interface ContextPackInput {
   namingRules: NamingConventionRule[];
   legacyIgnore: string[];
   conflictsResolved: number;
+  conflicts?: ConflictItem[];
+  architectureHygiene?: ArchitectureHygieneSummary;
   gitRules: GitRulesSummary;
   exemplars: ExemplarItem[];
   verificationProfiles: VerificationProfileItem[];

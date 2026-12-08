@@ -6,7 +6,10 @@ import type {
   SymbolNode,
   SyncState,
 } from '../entities/graph.js';
-import type { TechnologyProfile } from '../entities/technology-profile.js';
+import type {
+  BusinessCapabilitiesBuilder,
+  TechnologyProfile,
+} from '../entities/technology-profile.js';
 import type { DirectoryMap } from '../entities/directory-map.js';
 import type {
   BusinessFlow,
@@ -24,6 +27,7 @@ import type { ILanguageExtractor } from '../ports/language-extractor.js';
 import type { ILlmSynthesizer, LlmMode } from '../ports/llm-synthesizer.js';
 import type { IProjectProfiler } from '../ports/project-profiler.js';
 import type { AstCacheSnapshot, IWorkspaceReader } from '../ports/workspace-reader.js';
+import { autoResolveConflicts, detectAutoLegacyFiles } from './architecture-hygiene.js';
 import { detectMultiCategoryConflicts } from './conflict-detector.js';
 import { type FileLinkMetadata, linkCrossFileGraph } from './graph-linker.js';
 import {
@@ -112,6 +116,7 @@ export class RunFullScanUseCase {
     private readonly gitMiner: IGitMiner,
     private readonly llmSynthesizer: ILlmSynthesizer,
     private readonly projectProfiler: IProjectProfiler,
+    private readonly buildBusinessCapabilities?: BusinessCapabilitiesBuilder,
   ) {}
 
   async execute(input: RunFullScanInput): Promise<Result<RunFullScanOutput>> {
@@ -285,24 +290,34 @@ export class RunFullScanUseCase {
         pathAliases,
       });
 
-      const mergedConflicts = detectMultiCategoryConflicts({
+      const rawConflicts = detectMultiCategoryConflicts({
         filePatternTags,
         fileRecencyScores: gitResult.fileRecencyScores,
         gitConflicts: gitResult.conflicts,
         existingConflicts,
       });
+      const mergedConflicts = autoResolveConflicts(rawConflicts, existingConflicts);
+
+      const autoLegacyResult = detectAutoLegacyFiles({
+        files: fileNodes,
+        symbols: allSymbols,
+        edges: linkedEdges,
+        fileRecencyScores: gitResult.fileRecencyScores,
+        filePatternTags,
+      });
+      const cleanedFileNodes = autoLegacyResult.files;
 
       let directoryMap: DirectoryMap | null = null;
       let conventions: ProjectConventionsSummary | null = null;
       if (input.buildDirectoryMap || input.inspectConventions) {
         emit('conventions', 74, 'Mapping directory layers & inspecting code conventions...', totalFiles, totalFiles);
         if (input.buildDirectoryMap) {
-          directoryMap = input.buildDirectoryMap(fileNodes, linkedEdges, featuredPaths);
+          directoryMap = input.buildDirectoryMap(cleanedFileNodes, linkedEdges, featuredPaths);
         }
         if (input.inspectConventions) {
           conventions = await input.inspectConventions({
             projectRoot: input.projectRoot,
-            files: fileNodes,
+            files: cleanedFileNodes,
             symbols: allSymbols,
             dbEntities: mergedDbEntities,
             gitRules: gitResult.gitRules,
@@ -317,11 +332,24 @@ export class RunFullScanUseCase {
       const synthesis = await this.llmSynthesizer.synthesize({
         projectRoot: input.projectRoot,
         mode: input.llmMode,
-        files: fileNodes,
+        files: cleanedFileNodes,
         symbols: allSymbols,
         edges: linkedEdges,
         dbEntities: mergedDbEntities,
       });
+
+      if (this.buildBusinessCapabilities) {
+        try {
+          technologyProfile.businessCapabilities = await this.buildBusinessCapabilities({
+            projectRoot: input.projectRoot,
+            technologyProfile,
+            flows: synthesis.flows,
+            dbEntities: mergedDbEntities,
+          });
+        } catch {
+          // business capability summary is best-effort and must never fail a scan
+        }
+      }
 
       const syncState: SyncState = {
         repoId: input.repoId,
@@ -333,7 +361,7 @@ export class RunFullScanUseCase {
       emit('storage', 92, 'Persisting Knowledge Graph & FTS5 index atomically...', totalFiles, totalFiles);
       if (this.graphRepository.replaceFullScanSnapshot) {
         await this.graphRepository.replaceFullScanSnapshot({
-          files: fileNodes,
+          files: cleanedFileNodes,
           symbols: allSymbols,
           edges: linkedEdges,
           dbEntities: mergedDbEntities,
@@ -346,7 +374,7 @@ export class RunFullScanUseCase {
         });
       } else {
         await this.graphRepository.clearAll();
-        await this.graphRepository.upsertFiles(fileNodes);
+        await this.graphRepository.upsertFiles(cleanedFileNodes);
         await this.graphRepository.upsertSymbols(allSymbols);
         await this.graphRepository.upsertEdges(linkedEdges);
         await this.graphRepository.upsertDbEntities(mergedDbEntities);
@@ -369,7 +397,7 @@ export class RunFullScanUseCase {
       return ok({
         repoId: input.repoId,
         projectRoot: input.projectRoot,
-        filesCount: fileNodes.length,
+        filesCount: cleanedFileNodes.length,
         symbolsCount: allSymbols.length,
         edgesCount: linkedEdges.length,
         dbEntitiesCount: mergedDbEntities.length,

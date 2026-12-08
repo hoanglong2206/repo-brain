@@ -5,4 +5,5 @@ export * from './query-impact-subgraph.js';
 export * from './compile-context-pack.js';
 export * from './graph-linker.js';
 export * from './conflict-detector.js';
+export * from './architecture-hygiene.js';
 export { AST_CACHE_VERSION, DEFAULT_EXCLUDE_DIRS, mergeDbEntities } from './scan-helpers.js';
