@@ -1,13 +1,14 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { DbSchemaPack, ProjectSpecPack } from '@repo-brain/contracts';
-import type {
-  CompileOutput,
-  ContextPackArtifact,
-  ContextPackInput,
-  DirectoryMapNode,
-  IContextCompiler,
-  PreviewOutput,
+import {
+  buildArchitecturalGuardrails,
+  type CompileOutput,
+  type ContextPackArtifact,
+  type ContextPackInput,
+  type DirectoryMapNode,
+  type IContextCompiler,
+  type PreviewOutput,
 } from '@repo-brain/core-domain';
 import {
   buildFeatureClusters,
@@ -16,6 +17,8 @@ import {
 } from './flow-clustering.js';
 
 export const FEATURE_SHARD_THRESHOLD = 20;
+export const MIN_FLOWS_PER_SHARD = 3;
+export const MAX_FEATURE_SHARDS = 20;
 
 const LEGACY_SHARED_FILES = [
   'PLAYBOOK.md',
@@ -29,7 +32,16 @@ const LEGACY_SHARED_FILES = [
 export class SharedContextCompiler implements IContextCompiler {
   private renderArtifacts(input: ContextPackInput, timestamp: string): ContextPackArtifact[] {
     const clusters = buildFeatureClusters(input);
-    const shouldShard = input.businessFlows.length > FEATURE_SHARD_THRESHOLD;
+    const shardEnabled = input.businessFlows.length > FEATURE_SHARD_THRESHOLD;
+    const shardedFeatures = shardEnabled
+      ? clusters
+          .filter((c) => c.flowsCount >= MIN_FLOWS_PER_SHARD || c.clusters.length >= 2)
+          .sort((a, b) => b.flowsCount - a.flowsCount)
+          .slice(0, MAX_FEATURE_SHARDS)
+      : [];
+    const shardedFeatureKeys = new Set(shardedFeatures.map((f) => f.featureKey));
+    const shouldShard = shardedFeatureKeys.size > 0;
+
     const projectSpec = buildProjectSpecPack(input, timestamp);
     const dbSchema = buildDbSchemaPack(input, timestamp);
     const businessFlowsMd = renderBusinessFlowsMarkdown(
@@ -37,7 +49,7 @@ export class SharedContextCompiler implements IContextCompiler {
       clusters,
       projectSpec,
       dbSchema,
-      shouldShard,
+      shardedFeatureKeys,
       timestamp,
     );
 
@@ -48,7 +60,7 @@ export class SharedContextCompiler implements IContextCompiler {
     ];
 
     if (shouldShard) {
-      for (const feature of clusters) {
+      for (const feature of shardedFeatures) {
         artifacts.push({
           fileName: feature.shardFileName,
           content: renderFeatureShardMarkdown(input.projectName, feature, timestamp),
@@ -123,6 +135,7 @@ function buildProjectSpecPack(input: ContextPackInput, compiledAt: string): Proj
     projectName: input.projectName,
     architectureOverview: input.architectureOverview,
     projectClassification: input.technologyProfile?.classification ?? null,
+    businessCapabilities: input.technologyProfile?.businessCapabilities ?? null,
     techStack: {
       languages: namesByCategory('language'),
       frameworks: namesByCategory('framework'),
@@ -150,13 +163,19 @@ function buildProjectSpecPack(input: ContextPackInput, compiledAt: string): Proj
     },
     exemplars: input.exemplars,
     verificationProfiles: input.verificationProfiles,
+    architecturalGuardrails:
+      input.architectureHygiene?.guardrails ?? buildArchitecturalGuardrails(input.conflicts ?? []),
+    legacyIgnore: input.legacyIgnore.slice(0, 30),
   };
 }
 
 function inferWhereToCreateMap(directories: DirectoryMapNode[]): Record<string, string> {
+  const isAllLegacyDir = (d: DirectoryMapNode): boolean =>
+    d.directFileCount > 0 && d.legacyFileCount >= d.directFileCount;
+
   const pickFirst = (predicate: (dir: DirectoryMapNode) => boolean): string | undefined =>
     directories
-      .filter((d) => d.path !== '.' && predicate(d))
+      .filter((d) => d.path !== '.' && !isAllLegacyDir(d) && predicate(d))
       .sort((a, b) => a.path.length - b.path.length)[0]?.path;
 
   const map: Record<string, string> = {};
@@ -512,10 +531,12 @@ function renderBusinessFlowsMarkdown(
   features: FeatureClusterSummary[],
   projectSpec: ProjectSpecPack,
   dbSchema: DbSchemaPack,
-  shouldShard: boolean,
+  shardedFeatureKeys: Set<string>,
   compiledAt: string,
 ): string {
+  const shouldShard = shardedFeatureKeys.size > 0;
   const classification = input.technologyProfile?.classification;
+  const businessCaps = input.technologyProfile?.businessCapabilities;
   const fmt = (items: string[], max = 4): string => {
     const unique = Array.from(new Set(items));
     if (unique.length === 0) return '-';
@@ -527,7 +548,8 @@ function renderBusinessFlowsMarkdown(
     const primaryChain = feat.clusters[0]?.chainDisplay ?? '-';
     const canonicalShort =
       primaryChain.length > 68 ? `${primaryChain.slice(0, 65)}...` : primaryChain;
-    const shardHint = shouldShard ? ` \`${feat.shardFileName}\`` : '';
+    const isShardedFeature = shardedFeatureKeys.has(feat.featureKey);
+    const shardHint = isShardedFeature ? ` \`${feat.shardFileName}\`` : '';
     const epSample = feat.clusters
       .flatMap((c) => c.endpoints.map((e) => e.entryLabel))
       .slice(0, 3)
@@ -554,7 +576,7 @@ function renderBusinessFlowsMarkdown(
   const detailedFlowsSection =
     features.length > 0
       ? features
-          .map((feat) => renderFeatureCardLines(feat, shouldShard).join('\n'))
+          .map((feat) => renderFeatureCardLines(feat, shardedFeatureKeys.has(feat.featureKey)).join('\n'))
           .join('\n\n')
       : '*(No business flows synthesized yet)*';
 
@@ -599,7 +621,7 @@ function renderBusinessFlowsMarkdown(
     `# ${input.projectName} — App 2 Task Routing & Business Flows`,
     '',
     `> Compiled by \`repo-brain\` at \`${compiledAt}\` (Zero-Token Static Analysis${
-      shouldShard ? ` · Sharded mode (${features.length} feature files in \`features/\`)` : ' · Self-contained 1-Read Playbook'
+      shouldShard ? ` · Sharded mode (${shardedFeatureKeys.size} feature files in \`features/\`)` : ' · Self-contained 1-Read Playbook'
     })`,
     '',
     '## 1. App 2 Single-Read Rules & Task Execution Playbook',
@@ -609,6 +631,25 @@ function renderBusinessFlowsMarkdown(
           `- **Primary Stack:** ${classification.primaryStack.join(', ')}`,
         ]
       : [`- **Overview:** ${input.architectureOverview}`]),
+    ...(businessCaps
+      ? [
+          `- **What This Project Does:** ${businessCaps.headline}`,
+          ...(businessCaps.capabilities.length > 0
+            ? [
+                '- **Business Capabilities (domain → actions):**',
+                ...businessCaps.capabilities.slice(0, 8).map(
+                  (cap) =>
+                    `  - **${cap.label}** (${cap.apiCount} API · ${cap.uiCount} UI · ${cap.backgroundCount} job)${
+                      cap.actions.length > 0 ? ` — ${cap.actions.slice(0, 4).join('; ')}` : ''
+                    }${cap.tables.length > 0 ? ` · tables: ${cap.tables.slice(0, 3).join(', ')}` : ''}`,
+                ),
+              ]
+            : []),
+          ...(businessCaps.externalIntegrations.length > 0
+            ? [`- **External Integrations:** ${businessCaps.externalIntegrations.join(', ')}`]
+            : []),
+        ]
+      : []),
     `- **Indexed Scope:** ${input.filesCount} files · ${input.symbolsCount} symbols · ${input.businessFlows.length} flows · ${input.dbEntitiesCount} DB tables`,
     ...(dbSchema.nextMigrationSequence
       ? [`- **Next DB Migration Sequence:** \`${dbSchema.nextMigrationSequence}\``]
@@ -618,6 +659,14 @@ function renderBusinessFlowsMarkdown(
     `- **Verify Commands:** ${verifyLine}`,
     ...(input.legacyIgnore.length > 0
       ? [`- **Do Not Touch / Copy (\`legacy_ignore\`):** ${input.legacyIgnore.slice(0, 8).map((p) => `\`${p}\``).join(', ')}`]
+      : []),
+    ...(projectSpec.architecturalGuardrails && projectSpec.architecturalGuardrails.length > 0
+      ? [
+          '- **Architectural Guardrails (Auto-Enforced):**',
+          ...projectSpec.architecturalGuardrails.slice(0, 6).map(
+            (g) => `  - Prefer **${g.preferredPattern}**; avoid copying **${g.avoidPattern}**`,
+          ),
+        ]
       : []),
     '',
     '**Task Execution Recipes (1-Pass Routing):**',

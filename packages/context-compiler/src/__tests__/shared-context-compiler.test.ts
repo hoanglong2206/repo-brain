@@ -423,4 +423,158 @@ describe('SharedContextCompiler', () => {
     expect(ordersShard).toContain('order-service.test.ts');
     expect(ordersShard).toContain('order-service.ts` (0.48)');
   });
+
+  it('emits architecturalGuardrails and excludes all-legacy folders from whereToCreate', async () => {
+    const projectRoot = await mkdtemp(join(tmpdir(), 'repo-brain-guardrails-'));
+    tempDirs.push(projectRoot);
+    const compiler = new SharedContextCompiler();
+
+    await compiler.compile({
+      projectRoot,
+      projectName: 'guardrail-app',
+      architectureOverview: 'Service',
+      domainGlossary: {},
+      namingRules: [],
+      legacyIgnore: ['src/old/fetch.ts'],
+      conflictsResolved: 1,
+      conflicts: [
+        {
+          id: 'conflict_api_http_client',
+          category: 'api-style',
+          title: 'Mixed HTTP',
+          description: '',
+          dominantPattern: 'Axios client instance',
+          legacyPattern: 'Direct fetch() calls',
+          dominantFiles: ['src/api/client.ts'],
+          legacyFiles: ['src/old/fetch.ts'],
+          recencyScoreDominant: 0.9,
+          recencyScoreLegacy: 0.1,
+          resolution: 'adopt_dominant',
+        },
+      ],
+      gitRules: {
+        branchPatterns: [],
+        commitMessageRegex: '.*',
+        commitTypes: [],
+        prChecklist: [],
+      },
+      exemplars: [],
+      verificationProfiles: [],
+      approvedLearnedRules: [],
+      businessFlows: [],
+      directoryMap: {
+        indexedFilesCount: 4,
+        directoryCount: 3,
+        normalizedPatterns: [],
+        directories: [
+          {
+            path: '.',
+            parentPath: null,
+            purposeCategory: 'project-root',
+            purpose: 'Root',
+            layer: 'shared',
+            confidence: 1,
+            directFileCount: 0,
+            totalFileCount: 4,
+            legacyFileCount: 0,
+            languageCounts: { typescript: 4 },
+            roleCounts: {},
+            evidencePaths: [],
+          },
+          {
+            path: 'src/old/controller',
+            parentPath: 'src/old',
+            purposeCategory: 'routes',
+            purpose: 'Legacy routes',
+            layer: 'application',
+            confidence: 0.9,
+            directFileCount: 2,
+            totalFileCount: 2,
+            legacyFileCount: 2,
+            languageCounts: { typescript: 2 },
+            roleCounts: { controller: 2 },
+            evidencePaths: [],
+          },
+          {
+            path: 'src/controller',
+            parentPath: 'src',
+            purposeCategory: 'routes',
+            purpose: 'REST Controllers',
+            layer: 'application',
+            confidence: 0.95,
+            directFileCount: 2,
+            totalFileCount: 2,
+            legacyFileCount: 0,
+            languageCounts: { typescript: 2 },
+            roleCounts: { controller: 2 },
+            evidencePaths: [],
+          },
+        ],
+      },
+      dbEntitiesCount: 0,
+      filesCount: 4,
+      symbolsCount: 0,
+    });
+
+    const sharedDir = join(projectRoot, '.repo-brain', 'shared');
+    const routerMd = await readFile(join(sharedDir, 'BUSINESS_FLOWS.md'), 'utf8');
+    expect(routerMd).toContain('Architectural Guardrails (Auto-Enforced)');
+    expect(routerMd).toContain('Axios client instance');
+
+    const specJson = JSON.parse(await readFile(join(sharedDir, 'PROJECT_SPEC.json'), 'utf8')) as {
+      architecturalGuardrails?: Array<{ preferredPattern: string }>;
+      normalizedDirectoryStructure: { whereToCreate: Record<string, string> };
+    };
+    expect(specJson.architecturalGuardrails?.[0]?.preferredPattern).toBe('Axios client instance');
+    expect(specJson.normalizedDirectoryStructure.whereToCreate.controller).toBe('src/controller');
+  });
+
+  it('prevents shard explosion for 1-flow UI widgets and normalizes Props suffixes', async () => {
+    const projectRoot = await mkdtemp(join(tmpdir(), 'repo-brain-no-shard-spam-'));
+    tempDirs.push(projectRoot);
+    const compiler = new SharedContextCompiler();
+
+    const majorFlows = Array.from({ length: 18 }, (_, i) => ({
+      id: `flow_orders_${i}`,
+      name: `API Flow: GET /v1/orders/${i}`,
+      domain: 'orders',
+      entryPointId: null,
+      pathNodes: [`route::GET /v1/orders/${i}`, 'src/orders/order-controller.ts', 'db::orders'],
+      summary: 'Orders endpoint',
+      verified: false,
+    }));
+
+    const widgetFlows = Array.from({ length: 6 }, (_, i) => ({
+      id: `flow_ui_widget_${i}`,
+      name: `UI Flow: WidgetCard${i}Props`,
+      domain: `WidgetCard${i}Props`,
+      entryPointId: null,
+      pathNodes: [`src/components/WidgetCard${i}.tsx`, 'src/hooks/useWidgets.ts'],
+      summary: 'UI widget',
+      verified: false,
+    }));
+
+    const res = await compiler.compile({
+      projectRoot,
+      projectName: 'clean-shards-app',
+      architectureOverview: 'Modular app',
+      domainGlossary: {},
+      namingRules: [],
+      legacyIgnore: [],
+      conflictsResolved: 0,
+      gitRules: { branchPatterns: [], commitMessageRegex: '.*', commitTypes: [], prChecklist: [] },
+      exemplars: [],
+      verificationProfiles: [],
+      approvedLearnedRules: [],
+      businessFlows: [...majorFlows, ...widgetFlows],
+      dbEntitiesCount: 0,
+      filesCount: 10,
+      symbolsCount: 0,
+    });
+
+    const shardFiles = res.generatedFiles.filter((f) => f.startsWith('features/'));
+    expect(shardFiles).toContain('features/orders.md');
+    expect(shardFiles).toContain('features/ui-components.md');
+    expect(shardFiles.some((f) => f.includes('props'))).toBe(false);
+  });
 });

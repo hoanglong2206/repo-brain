@@ -72,6 +72,22 @@ const GENERIC_UI_DOMAINS = new Set([
   'views',
 ]);
 
+const UI_SUFFIX_NOISE_RE =
+  /(Props|Screen|Page|Modal|Dialog|Card|Section|Toolbar|Controls|Svg|Panel)$/i;
+
+function normalizeFeatureSlug(raw: string): string {
+  const trimmed = raw.trim();
+  const stripped = trimmed.replace(UI_SUFFIX_NOISE_RE, '') || trimmed;
+  return stripped.toLowerCase();
+}
+
+function singularStem(key: string): string {
+  if (key.length > 3 && key.endsWith('ies')) return `${key.slice(0, -3)}y`;
+  if (key.length > 3 && /(ses|xes|ches|shes)$/.test(key)) return key.slice(0, -2);
+  if (key.length > 3 && key.endsWith('s') && !key.endsWith('ss')) return key.slice(0, -1);
+  return key;
+}
+
 export function extractFeatureKey(flow: BusinessFlow): string {
   const routeMatch = /^(?:API Flow:\s*|Background Flow:\s*|Event Flow:\s*)?(?:GET|POST|PUT|DELETE|PATCH|REQUEST|CRON|EVENT)\s+([^\s]+)/i.exec(
     flow.name,
@@ -92,30 +108,31 @@ export function extractFeatureKey(flow: BusinessFlow): string {
     if (firstFile) {
       const parts = firstFile.replace(/\\/g, '/').split('/').filter(Boolean);
       const featuresIdx = parts.findIndex((p) => p.toLowerCase() === 'features');
-      if (featuresIdx >= 0 && parts[featuresIdx + 1]) {
+      if (featuresIdx >= 0 && parts[featuresIdx + 1] && !parts[featuresIdx + 1]!.includes('.')) {
         return parts[featuresIdx + 1]!.toLowerCase();
       }
       const componentsIdx = parts.findIndex(
         (p) => p.toLowerCase() === 'components' || p.toLowerCase() === 'component',
       );
-      if (componentsIdx >= 0 && parts[componentsIdx + 1] && !parts[componentsIdx + 1]!.includes('.')) {
-        return parts[componentsIdx + 1]!.toLowerCase();
+      if (componentsIdx >= 0) {
+        const nextSeg = parts[componentsIdx + 1];
+        if (!nextSeg || nextSeg.includes('.') || GENERIC_UI_DOMAINS.has(nextSeg.toLowerCase())) {
+          return 'ui-components';
+        }
+        return normalizeFeatureSlug(nextSeg);
       }
     }
 
-    if (flow.domain && !GENERIC_UI_DOMAINS.has(flow.domain.toLowerCase())) {
-      return flow.domain.toLowerCase();
+    const domainNormalized = normalizeFeatureSlug(flow.domain);
+    if (domainNormalized && !GENERIC_UI_DOMAINS.has(domainNormalized)) {
+      return domainNormalized;
     }
 
     const raw = flow.name.replace(/^UI Flow:\s*/i, '').trim();
-    return (
-      raw.replace(/(Props|Screen|Page|Modal|Dialog)$/i, '').toLowerCase() ||
-      flow.domain ||
-      'ui'
-    );
+    return normalizeFeatureSlug(raw) || flow.domain || 'ui';
   }
 
-  return flow.domain || 'core';
+  return normalizeFeatureSlug(flow.domain || 'core') || 'core';
 }
 
 function toSafeSlug(value: string): string {
@@ -142,12 +159,33 @@ export function buildFeatureClusters(input: ContextPackInput): FeatureClusterSum
     dbByLowerTable.set(entity.tableName.toLowerCase(), entity);
   }
 
-  const flowsByFeature = new Map<string, BusinessFlow[]>();
+  const rawGroups = new Map<string, BusinessFlow[]>();
   for (const flow of input.businessFlows) {
+    const flowFiles = flow.pathNodes.filter((n) => !n.startsWith('db::') && !n.startsWith('route::'));
+    const allLegacy =
+      flowFiles.length > 0 &&
+      flowFiles.every((n) => fileByPath.get(n.replace(/\\/g, '/'))?.isLegacy);
+    if (allLegacy) continue;
+
     const key = extractFeatureKey(flow);
-    const list = flowsByFeature.get(key) ?? [];
+    const list = rawGroups.get(key) ?? [];
     list.push(flow);
-    flowsByFeature.set(key, list);
+    rawGroups.set(key, list);
+  }
+
+  // Merge singular/plural duplicates (e.g. 'order' + 'orders') into the larger group
+  const flowsByFeature = new Map<string, BusinessFlow[]>();
+  const stemToKey = new Map<string, string>();
+  const sortedKeys = [...rawGroups.entries()].sort(
+    (a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]),
+  );
+  for (const [key, list] of sortedKeys) {
+    const stem = singularStem(key);
+    const canonicalKey = stemToKey.get(stem) ?? key;
+    stemToKey.set(stem, canonicalKey);
+    const target = flowsByFeature.get(canonicalKey) ?? [];
+    target.push(...list);
+    flowsByFeature.set(canonicalKey, target);
   }
 
   const summaries: FeatureClusterSummary[] = [];

@@ -378,6 +378,7 @@ export class ProjectProfiler implements IProjectProfiler {
       findings: findingList,
       warnings,
       classification,
+      readmeHighlights: extractReadmeInsights(readmeDocs[0]?.content).highlights,
     };
   }
 }
@@ -766,7 +767,7 @@ function buildProjectClassification(params: {
     ]),
   ).slice(0, 6);
 
-  const readmeSummary = extractReadmeSummary(params.readmeDocs[0]?.content);
+  const readmeSummary = extractReadmeInsights(params.readmeDocs[0]?.content).summary;
   const manifestSummary = params.descriptions[0];
   let purposeSummary = manifestSummary || readmeSummary;
   if (!purposeSummary) {
@@ -787,6 +788,62 @@ function buildProjectClassification(params: {
     primaryStack,
     evidence,
   };
+}
+
+const README_BOILERPLATE_PATTERNS: RegExp[] = [
+  /this template provides a minimal setup/i,
+  /react \+ vite/i,
+  /bootstrapped with create react app/i,
+  /create[- ]react[- ]app/i,
+  /this is a \[?next\.js\]?.*project bootstrapped/i,
+  /create-next-app/i,
+  /spring initializr/i,
+  /getting started/i,
+  /^(npm|yarn|pnpm|bun) (install|run|start|dev)/i,
+  /^docker (build|run|compose)/i,
+  /^you can (start|edit) /i,
+  /currently,? two official plugins/i,
+  /expanding the eslint configuration/i,
+];
+
+const README_FEATURE_HEADING =
+  /^#{1,4}\s*(features?|key features|capabilities|overview|about|highlights|chức năng|tính năng|giới thiệu|tổng quan)\b/i;
+
+function isReadmeBoilerplate(text: string): boolean {
+  return README_BOILERPLATE_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+function cleanReadmeLine(line: string): string {
+  return line
+    .replace(/^>\s*/, '')
+    .replace(/^[-*+]\s+/, '')
+    .replace(/^\d+\.\s+/, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[*_`]/g, '')
+    .trim();
+}
+
+export function extractReadmeInsights(readmeContent?: string): {
+  summary: string | undefined;
+  highlights: string[];
+} {
+  if (!readmeContent) return { summary: undefined, highlights: [] };
+  const highlights: string[] = [];
+  let inFeatureSection = false;
+  for (const rawLine of readmeContent.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.startsWith('#')) {
+      inFeatureSection = README_FEATURE_HEADING.test(line);
+      continue;
+    }
+    if (!inFeatureSection || highlights.length >= 5) continue;
+    if (!/^([-*+]|\d+\.)\s+/.test(line)) continue;
+    const cleaned = cleanReadmeLine(line);
+    if (cleaned.length >= 8 && !isReadmeBoilerplate(cleaned)) {
+      highlights.push(cleaned.slice(0, 160));
+    }
+  }
+  return { summary: extractReadmeSummary(readmeContent), highlights };
 }
 
 function extractReadmeSummary(readmeContent?: string): string | undefined {
@@ -810,7 +867,8 @@ function extractReadmeSummary(readmeContent?: string): string | undefined {
       line.startsWith('<img') ||
       line.startsWith('<div') ||
       line.startsWith('---') ||
-      line.startsWith('```')
+      line.startsWith('```') ||
+      /^([-*+]|\d+\.)\s+/.test(line)
     ) {
       continue;
     }
@@ -825,7 +883,7 @@ function extractReadmeSummary(readmeContent?: string): string | undefined {
   }
   if (buffer.length > 0) paragraphs.push(buffer.join(' '));
 
-  return paragraphs.find((p) => p.length >= 30)?.slice(0, 280);
+  return paragraphs.find((p) => p.length >= 30 && !isReadmeBoilerplate(p))?.slice(0, 280);
 }
 
 function extractXmlTag(xml: string, tagName: string): string | undefined {

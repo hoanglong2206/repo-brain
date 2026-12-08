@@ -524,4 +524,86 @@ describe('VercelLlmSynthesizer', () => {
 
     expect(res.flows).toHaveLength(205);
   });
+
+  it('skips routes inside isLegacy files and avoids orphan dead modules as golden exemplars', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'repo-brain-llm-legacy-'));
+    tempDirs.push(dir);
+    const res = await new VercelLlmSynthesizer().synthesize({
+      projectRoot: dir,
+      mode: 'deterministic-only',
+      files: [
+        {
+          path: 'src/legacy/old-route.ts',
+          lang: 'typescript',
+          contentHash: 'h1',
+          roleTag: 'controller',
+          isLegacy: true,
+          hotspotScore: 0,
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+        {
+          path: 'src/orders/order-controller.ts',
+          lang: 'typescript',
+          contentHash: 'h2',
+          roleTag: 'controller',
+          isLegacy: false,
+          hotspotScore: 0,
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+        {
+          path: 'src/dead/orphan-service.ts',
+          lang: 'typescript',
+          contentHash: 'h3',
+          roleTag: 'service',
+          isLegacy: false,
+          hotspotScore: 0,
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+        {
+          path: 'src/orders/order-service.ts',
+          lang: 'typescript',
+          contentHash: 'h4',
+          roleTag: 'service',
+          isLegacy: false,
+          hotspotScore: 0.1,
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+      ],
+      symbols: [
+        {
+          id: 'src/legacy/old-route.ts::GET /legacy',
+          filePath: 'src/legacy/old-route.ts',
+          name: 'GET /legacy',
+          kind: 'route',
+          signature: 'GET /legacy',
+          startLine: 1,
+          endLine: 3,
+          exported: true,
+        },
+        {
+          id: 'src/orders/order-controller.ts::GET /orders',
+          filePath: 'src/orders/order-controller.ts',
+          name: 'GET /orders',
+          kind: 'route',
+          signature: 'GET /orders',
+          startLine: 1,
+          endLine: 3,
+          exported: true,
+        },
+      ],
+      edges: [
+        {
+          sourceId: 'src/orders/order-controller.ts::GET /orders',
+          targetId: 'src/orders/order-service.ts::listOrders',
+          edgeType: 'CALLS',
+          weight: 0.9,
+        },
+      ],
+      dbEntities: [],
+    });
+
+    expect(res.flows.map((f) => f.name)).toEqual(['API Flow: GET /orders']);
+    const serviceExemplar = res.exemplars.find((e) => e.category === 'domain-service');
+    expect(serviceExemplar?.filePath).toBe('src/orders/order-service.ts');
+  });
 });

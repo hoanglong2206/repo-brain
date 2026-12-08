@@ -256,8 +256,10 @@ export function synthesizeDeterministic(
     flows.push(flow);
   };
 
-  // 1. Trace real call/import/implementation/DB paths starting from ALL Backend API, Cron & Event Entrypoints
-  const routeSymbols = input.symbols.filter((s) => s.kind === 'route');
+  // 1. Trace real call/import/implementation/DB paths starting from ALL Backend API, Cron & Event Entrypoints (excluding legacy_ignore files)
+  const routeSymbols = input.symbols.filter(
+    (s) => s.kind === 'route' && activeFileMap.has(s.filePath),
+  );
   for (const routeSym of routeSymbols) {
     const domain = inferDomainFromPath(routeSym.filePath);
     const traced = traceDirectedFlowChain(routeSym.filePath, adjacency, activeFileMap, 6, 12);
@@ -293,15 +295,21 @@ export function synthesizeDeterministic(
 
     const domain = inferDomainFromPath(entryFile.path);
     const entrySyms = symbolsByFile.get(entryFile.path) ?? [];
-    const entryName =
-      entrySyms.find((s) => s.kind === 'component' && s.exported)?.name ??
-      entrySyms.find((s) => s.exported && s.kind !== 'interface' && s.kind !== 'type')?.name ??
-      fileBaseLabel(entryFile.path);
+    const preferredEntrySym =
+      entrySyms.find((s) => s.kind === 'component' && s.exported && !s.name.endsWith('Props')) ??
+      entrySyms.find(
+        (s) =>
+          s.exported &&
+          s.kind !== 'interface' &&
+          s.kind !== 'type' &&
+          !s.name.endsWith('Props'),
+      );
+    const entryName = preferredEntrySym?.name ?? fileBaseLabel(entryFile.path);
     pushFlow({
       id: `flow_ui_${slugify(entryFile.path)}`,
       name: `UI Flow: ${entryName}`,
       domain,
-      entryPointId: symbolsByFile.get(entryFile.path)?.[0]?.id ?? null,
+      entryPointId: preferredEntrySym?.id ?? entrySyms[0]?.id ?? null,
       pathNodes: traced,
       summary: `UI entrypoint ${traced.join(' -> ')}`,
       verified: false,
@@ -347,10 +355,26 @@ export function synthesizeDeterministic(
     { role: 'test', category: 'unit-test', title: 'Unit / Integration Test Exemplar' },
   ];
 
+  const incomingCountByFile = new Map<string, number>();
+  for (const edge of input.edges) {
+    if (edge.edgeType !== 'IMPORTS' && edge.edgeType !== 'CALLS' && edge.edgeType !== 'IMPLEMENTS') {
+      continue;
+    }
+    const srcFile = edge.sourceId.split('::')[0];
+    const dstFile = edge.targetId.split('::')[0];
+    if (dstFile && srcFile && srcFile !== dstFile && !dstFile.startsWith('db') && !dstFile.startsWith('route')) {
+      incomingCountByFile.set(dstFile, (incomingCountByFile.get(dstFile) ?? 0) + 1);
+    }
+  }
+
   for (const spec of exemplarRoles) {
-    const candidates = (filesByRole.get(spec.role) ?? [])
-      .slice()
-      .sort((a, b) => a.hotspotScore - b.hotspotScore);
+    const rawCandidates = filesByRole.get(spec.role) ?? [];
+    const referencedCandidates =
+      spec.role === 'controller' || spec.role === 'test'
+        ? rawCandidates
+        : rawCandidates.filter((f) => (incomingCountByFile.get(f.path) ?? 0) > 0);
+    const pool = referencedCandidates.length > 0 ? referencedCandidates : rawCandidates;
+    const candidates = pool.slice().sort((a, b) => a.hotspotScore - b.hotspotScore);
     const chosen = candidates[0];
     if (!chosen) continue;
 
