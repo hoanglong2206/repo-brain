@@ -6,6 +6,7 @@ export * from './input';
 export * from './popover';
 export * from './progress';
 export * from './select';
+export * from './switch';
 export * from './tabs';
 export * from './text-underline';
 export * from './textarea';

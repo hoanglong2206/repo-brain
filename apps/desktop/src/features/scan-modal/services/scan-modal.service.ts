@@ -1,6 +1,7 @@
 import type { LlmMode, ProjectSummaryDto, ValidatePathResponseDto } from '@repo-brain/contracts';
 import { API_ENDPOINTS } from '@/constant';
 import { daemonAxios } from '@/lib/axios';
+import { useDesktopStore } from '@/stores';
 
 export const scanModalService = {
   async validatePath(projectRoot: string): Promise<ValidatePathResponseDto> {
@@ -18,7 +19,11 @@ export const scanModalService = {
     const { data } = await daemonAxios.post<{
       project: ProjectSummaryDto;
       scan?: { durationMs?: number };
-    }>(API_ENDPOINTS.PROJECT_SCAN, payload, { timeout: 600_000 });
+    }>(
+      API_ENDPOINTS.PROJECT_SCAN,
+      { ...payload, autoCompile: useDesktopStore.getState().autoCompileAfterScan },
+      { timeout: 600_000 },
+    );
     return data;
   },
 };

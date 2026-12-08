@@ -10,6 +10,7 @@ import type {
 } from '@repo-brain/contracts';
 import { API_ENDPOINTS } from '@/constant';
 import { daemonAxios } from '@/lib/axios';
+import { useDesktopStore } from '@/stores';
 
 export const projectWorkspaceService = {
   async triggerSync(projectRoot: string): Promise<SyncResultDto> {
@@ -26,6 +27,7 @@ export const projectWorkspaceService = {
       {
         projectRoot,
         forceFull: true,
+        autoCompile: useDesktopStore.getState().autoCompileAfterScan,
       },
     );
     return data;
@@ -71,7 +73,7 @@ export const projectWorkspaceService = {
   async planTaskBundle(projectId: string, task: string): Promise<PlanTaskContextOutput> {
     const { data } = await daemonAxios.post<PlanTaskContextOutput>(
       API_ENDPOINTS.projectTaskBundle(projectId),
-      { task },
+      { task, maxTokens: useDesktopStore.getState().taskBundleMaxTokens },
     );
     return data;
   },

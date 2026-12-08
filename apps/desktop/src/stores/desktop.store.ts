@@ -19,6 +19,51 @@ export interface ScanPerformanceRecord {
 }
 
 const SCAN_METRICS_STORAGE_KEY = 'repo-brain:scan-metrics';
+const SETTINGS_STORAGE_KEY = 'repo-brain:settings';
+
+interface PersistedSettings {
+  daemonUrl: string;
+  autoCompileAfterScan: boolean;
+  taskBundleMaxTokens: number;
+}
+
+const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
+  daemonUrl: DEFAULT_DAEMON_URL,
+  autoCompileAfterScan: true,
+  taskBundleMaxTokens: 5000,
+};
+
+function loadSavedSettings(): PersistedSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_PERSISTED_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<PersistedSettings>;
+    return {
+      daemonUrl:
+        typeof parsed.daemonUrl === 'string' && parsed.daemonUrl.trim()
+          ? parsed.daemonUrl.trim().replace(/\/+$/, '')
+          : DEFAULT_DAEMON_URL,
+      autoCompileAfterScan:
+        typeof parsed.autoCompileAfterScan === 'boolean' ? parsed.autoCompileAfterScan : true,
+      taskBundleMaxTokens:
+        typeof parsed.taskBundleMaxTokens === 'number' &&
+        parsed.taskBundleMaxTokens >= 400 &&
+        parsed.taskBundleMaxTokens <= 50000
+          ? Math.round(parsed.taskBundleMaxTokens)
+          : 5000,
+    };
+  } catch {
+    return DEFAULT_PERSISTED_SETTINGS;
+  }
+}
+
+function persistSettings(next: PersistedSettings): void {
+  try {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function loadSavedScanMetrics(): Record<string, ScanPerformanceRecord> {
   try {
@@ -40,6 +85,8 @@ function persistScanMetrics(map: Record<string, ScanPerformanceRecord>): void {
 interface DesktopState {
   activeRoute: DesktopRouteId;
   daemonUrl: string;
+  autoCompileAfterScan: boolean;
+  taskBundleMaxTokens: number;
   activeProjectId: string | null;
   wsConnected: boolean;
   sidebarCollapsed: boolean;
@@ -49,6 +96,9 @@ interface DesktopState {
   scanMetricsByProject: Record<string, ScanPerformanceRecord>;
   setActiveRoute: (route: DesktopRouteId) => void;
   setDaemonUrl: (url: string) => void;
+  setAutoCompileAfterScan: (enabled: boolean) => void;
+  setTaskBundleMaxTokens: (maxTokens: number) => void;
+  resetSettings: () => void;
   setActiveProjectId: (id: string | null) => void;
   openProjectWorkspace: (projectId: string) => void;
   setWsConnected: (connected: boolean) => void;
@@ -60,9 +110,13 @@ interface DesktopState {
   applyWsEvent: (event: DaemonWsEvent) => void;
 }
 
+const initialSettings = loadSavedSettings();
+
 export const useDesktopStore = create<DesktopState>((set) => ({
   activeRoute: 'dashboard',
-  daemonUrl: DEFAULT_DAEMON_URL,
+  daemonUrl: initialSettings.daemonUrl,
+  autoCompileAfterScan: initialSettings.autoCompileAfterScan,
+  taskBundleMaxTokens: initialSettings.taskBundleMaxTokens,
   activeProjectId: null,
   wsConnected: false,
   sidebarCollapsed: false,
@@ -76,7 +130,39 @@ export const useDesktopStore = create<DesktopState>((set) => ({
   lastEvent: null,
   scanMetricsByProject: loadSavedScanMetrics(),
   setActiveRoute: (activeRoute) => set({ activeRoute }),
-  setDaemonUrl: (daemonUrl) => set({ daemonUrl }),
+  setDaemonUrl: (daemonUrl) =>
+    set((state) => {
+      persistSettings({
+        daemonUrl,
+        autoCompileAfterScan: state.autoCompileAfterScan,
+        taskBundleMaxTokens: state.taskBundleMaxTokens,
+      });
+      return { daemonUrl };
+    }),
+  setAutoCompileAfterScan: (autoCompileAfterScan) =>
+    set((state) => {
+      persistSettings({
+        daemonUrl: state.daemonUrl,
+        autoCompileAfterScan,
+        taskBundleMaxTokens: state.taskBundleMaxTokens,
+      });
+      return { autoCompileAfterScan };
+    }),
+  setTaskBundleMaxTokens: (taskBundleMaxTokens) =>
+    set((state) => {
+      const bounded = Math.min(50000, Math.max(400, Math.round(taskBundleMaxTokens)));
+      persistSettings({
+        daemonUrl: state.daemonUrl,
+        autoCompileAfterScan: state.autoCompileAfterScan,
+        taskBundleMaxTokens: bounded,
+      });
+      return { taskBundleMaxTokens: bounded };
+    }),
+  resetSettings: () =>
+    set(() => {
+      persistSettings(DEFAULT_PERSISTED_SETTINGS);
+      return { ...DEFAULT_PERSISTED_SETTINGS };
+    }),
   setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
   openProjectWorkspace: (projectId) =>
     set({ activeProjectId: projectId, activeRoute: 'project' }),
