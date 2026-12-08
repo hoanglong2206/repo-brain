@@ -6,8 +6,10 @@ import {
   TechnologyProfileCard,
 } from '@/component/shared';
 import { Badge, Card, CardContent } from '@/component/ui';
+import { ArchitectureHygieneCard } from './components/ArchitectureHygieneCard';
 import { ConventionsCard } from './components/ConventionsCard';
 import { DatabaseOverviewCard } from './components/DatabaseOverviewCard';
+import { ProjectCapabilitiesCard } from './components/ProjectCapabilitiesCard';
 import { useProjectOverview } from './hooks/use-project-overview';
 
 export function ProjectOverview() {
@@ -61,6 +63,8 @@ export function ProjectOverview() {
             </CardContent>
           </Card>
 
+          <ProjectCapabilitiesCard capabilities={technologyProfile?.businessCapabilities} />
+
           <ProjectMetricsGrid project={activeProject} />
 
           <TechnologyProfileCard profile={technologyProfile} />
@@ -72,7 +76,10 @@ export function ProjectOverview() {
 
           <ConventionsCard conventions={overview?.conventions ?? null} />
 
+          <ArchitectureHygieneCard hygiene={overview?.architectureHygiene} />
+
           <DirectoryMapCard
+            key={activeProject.id}
             directoryMap={directoryMap}
             isLoading={directoryMapIsLoading}
             error={directoryMapError}

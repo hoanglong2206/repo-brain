@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronLeft, ChevronRight, Eye, EyeOff, FileText, Layers, Lock } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Copy, Eye, EyeOff, FileText, Layers, Lock } from 'lucide-react';
 import type { ContextPackPreviewDto } from '@repo-brain/contracts';
 import { CodePreviewPanel } from '@/component/shared';
 import {
@@ -26,6 +26,17 @@ export interface ContextPackPreviewCardProps {
   onCompile?: () => void;
 }
 
+function buildApp2Prompt(sharedDir?: string, shardCount = 0): string {
+  const normalizedDir = (sharedDir ?? '.repo-brain/shared').replace(/\\/g, '/');
+  return [
+    `Before modifying code in this repository, read "${normalizedDir}/BUSINESS_FLOWS.md" once for domain routing, coding standards, whereToCreate, legacy_ignore, and enforced architectural guardrails.`,
+    shardCount > 0
+      ? `Only open relevant files in "${normalizedDir}/features/*.md", "${normalizedDir}/DB_SCHEMA.json", or "${normalizedDir}/PROJECT_SPEC.json" for your target feature.`
+      : `Consult "${normalizedDir}/DB_SCHEMA.json" or "${normalizedDir}/PROJECT_SPEC.json" only when full schema or convention metadata is needed.`,
+    'If the repo-brain MCP server is attached, call `plan_task_context` first for your task.',
+  ].join('\n');
+}
+
 export function ContextPackPreviewCard({
   contextPack,
   isCompiling = false,
@@ -33,6 +44,7 @@ export function ContextPackPreviewCard({
 }: ContextPackPreviewCardProps) {
   const [showPreview, setShowPreview] = useState(false);
   const [selectedShardName, setSelectedShardName] = useState('');
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
 
   const files = contextPack?.files ?? [];
   const coreFiles = files.filter((f) => !f.fileName.startsWith('features/'));
@@ -45,6 +57,16 @@ export function ContextPackPreviewCard({
   const existingCount = files.filter((f) => f.exists).length;
   const hasPreviewContent = files.some((f) => f.content.trim().length > 0);
   const allCompiled = files.length > 0 && existingCount === files.length;
+
+  const handleCopyApp2Prompt = async () => {
+    try {
+      await navigator.clipboard.writeText(buildApp2Prompt(contextPack?.sharedDir, shardFiles.length));
+      setCopiedPrompt(true);
+      window.setTimeout(() => setCopiedPrompt(false), 1800);
+    } catch {
+      setCopiedPrompt(false);
+    }
+  };
 
   return (
     <Card className="gap-3 py-5">
@@ -77,6 +99,19 @@ export function ContextPackPreviewCard({
             size="sm"
             variant="outline"
             disabled={!hasPreviewContent}
+            onClick={() => void handleCopyApp2Prompt()}
+          >
+            {copiedPrompt ? (
+              <Check className="h-3.5 w-3.5 text-emerald-400" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" />
+            )}
+            {copiedPrompt ? 'Copied Prompt' : 'Copy App 2 Prompt'}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!hasPreviewContent}
             onClick={() => setShowPreview((prev) => !prev)}
           >
             {showPreview ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
@@ -90,7 +125,11 @@ export function ContextPackPreviewCard({
               onClick={onCompile}
             >
               <Lock className="h-3.5 w-3.5" />
-              {isCompiling ? 'Compiling...' : 'Compile Context Pack'}
+              {isCompiling
+                ? 'Compiling...'
+                : allCompiled
+                  ? 'Recompile Context Pack'
+                  : 'Compile Context Pack'}
             </Button>
           ) : null}
         </div>

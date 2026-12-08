@@ -99,7 +99,7 @@ export function IntegrationPanelCard({
           <Badge variant={status.hooksInstalled.postCheckout ? 'default' : 'outline'}>
             post-checkout: {status.hooksInstalled.postCheckout ? 'Active' : 'Missing'}
           </Badge>
-          <Badge variant="outline">Shared Pack Files: {status.compiledFilesCount}/3</Badge>
+          <Badge variant="outline">Core Pack Files: {status.compiledFilesCount}/3</Badge>
         </div>
 
         {hooksError ? <StatusBanner tone="danger">{hooksError}</StatusBanner> : null}
